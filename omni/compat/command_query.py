@@ -12,7 +12,7 @@ from astrbot.api.event import AstrMessageEvent, filter
 
 from astrbot.api.star import Context, Star
 
-from astrbot.core.provider.entities import ProviderRequest
+from astrbot.api.provider import ProviderRequest
 
 from astrbot.core.star import command_management
 

@@ -1,5 +1,13 @@
 # 更新日志
 
+## v1.1.5
+
+- 适配 AstrBot v4.30.0：
+  - 将内部模块导入迁移至 `astrbot.api.provider`、`astrbot.api.event`、`astrbot.api.agents`、`astrbot.api.message_components` 公共 API。
+  - `/rewind` 与 `/取消回退` 适配 `context.conversations` 并处理 `ConversationConflictError` 并发冲突提示（保留回退备份）。
+  - 抽签解签优先使用 `resolve_selected_persona()`（3-tuple 返回值）解析会话人格，并优先通过 `context.llm_generate()` 发起解签请求。
+  - 更新 `metadata.yaml`（`astrbot_version: ">=4.30.0,<5"`、`category: utility`）。
+
 ## v1.1.3
 
 - 新增 @ 工具（整合 [AtTool](https://github.com/nuomicici/astrbot_plugin_AtTool)）：LLM 用 `get_group_members` 查 QQ 号，再写 `[at:QQ号]` 真实 @ 群友。

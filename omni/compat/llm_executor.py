@@ -20,7 +20,7 @@ from astrbot.api.event import AstrMessageEvent, MessageEventResult, filter
 
 from astrbot.api.star import Context, Star
 
-from astrbot.core.message.components import At, Image, Node, Nodes, Plain, Reply
+from astrbot.api.message_components import At, Image, Node, Nodes, Plain, Reply
 
 from astrbot.core.pipeline.context_utils import call_handler
 

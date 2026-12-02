@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Any
 
 try:
-    from astrbot.core.agent.message import TextPart
+    from astrbot.api.agents import TextPart
 except Exception:  # pragma: no cover
     TextPart = None  # type: ignore[assignment]
 

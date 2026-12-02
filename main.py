@@ -16,7 +16,7 @@ import astrbot.api.message_components as Comp
 from astrbot.api import AstrBotConfig, logger
 from astrbot.api.event import AstrMessageEvent, MessageEventResult, filter
 from astrbot.api.star import Context, Star, StarTools
-from astrbot.core.provider.entities import ProviderRequest
+from astrbot.api.provider import ProviderRequest
 
 from .omni import (
     aicu,
@@ -394,20 +394,24 @@ class OmniPlugin(Star):
 
     # ------------------------------------------------------------ 对话回退（原 llm_amnesia）
 
+    def _conversations(self):
+        return getattr(self.context, "conversations", None) or self.context.conversation_manager
+
     @filter.command("rewind", alias={"回退"})
     async def rewind_cmd(self, event: AstrMessageEvent):
         """回退最近几轮对话：/回退 [轮数]，/rewind cancel 撤销"""
         if not self._on("rewind"):
             return
         arg = command_rest(event)
+        conv_mgr = self._conversations()
         if arg.lower() == "cancel":
-            text = await self.rewinder.restore(self.context.conversation_manager, event.unified_msg_origin)
+            text = await self.rewinder.restore(conv_mgr, event.unified_msg_origin)
         else:
             rounds = rewind.parse_rounds(arg)
             if rounds is None:
                 text = rewind.USAGE
             else:
-                text = await self.rewinder.rewind(self.context.conversation_manager, event.unified_msg_origin, rounds)
+                text = await self.rewinder.rewind(conv_mgr, event.unified_msg_origin, rounds)
         yield event.plain_result(text)
 
     @filter.command("取消回退")
@@ -416,7 +420,7 @@ class OmniPlugin(Star):
         if not self._on("rewind"):
             return
         yield event.plain_result(
-            await self.rewinder.restore(self.context.conversation_manager, event.unified_msg_origin)
+            await self.rewinder.restore(self._conversations(), event.unified_msg_origin)
         )
 
     # ------------------------------------------------------------ LLM 指令执行与查询
@@ -562,8 +566,27 @@ class OmniPlugin(Star):
 
     async def _persona_prompt(self, umo: str) -> str:
         manager = getattr(self.context, "persona_manager", None)
+        if not manager:
+            return ""
+        resolver = getattr(manager, "resolve_selected_persona", None)
+        if callable(resolver):
+            platform_name = ""
+            try:
+                pid = str(umo).split(":", 1)[0]
+                platform = self.context.get_platform_inst(pid)
+                platform_name = platform.meta().name if platform else ""
+            except Exception:
+                pass
+            try:
+                resolved = await resolver(umo=umo, platform_name=platform_name)
+                if isinstance(resolved, tuple) and len(resolved) >= 2:
+                    return str((resolved[1] or {}).get("prompt", "") or "")
+            except TypeError:
+                pass
+            except Exception:
+                return ""
         try:
-            persona = await manager.get_default_persona_v3(umo) if manager else None
+            persona = await manager.get_default_persona_v3(umo)
             return str((persona or {}).get("prompt", "") or "")
         except Exception:
             return ""
@@ -571,13 +594,21 @@ class OmniPlugin(Star):
     async def _sensoji_explain(self, event: AstrMessageEvent):
         umo = event.unified_msg_origin
         message = self.sensoji.today_result(event.get_sender_id()) or "今日尚未抽签"
-        provider = self.context.get_using_provider(umo)
-        if provider is None:
+        provider_id = ""
+        get_pid = getattr(self.context, "get_current_chat_provider_id", None)
+        llm_generate = getattr(self.context, "llm_generate", None)
+        if callable(get_pid) and callable(llm_generate):
+            try:
+                provider_id = str(await get_pid(umo) or "").strip()
+            except Exception:
+                provider_id = ""
+        provider = self.context.get_using_provider(umo) if not provider_id else None
+        if not provider_id and provider is None:
             yield event.plain_result("解签需要先配置对话模型")
             return
         contexts = []
         try:
-            manager = self.context.conversation_manager
+            manager = self._conversations()
             cid = await manager.get_curr_conversation_id(umo)
             if cid:
                 conversation = await manager.get_conversation(umo, cid)
@@ -586,11 +617,21 @@ class OmniPlugin(Star):
         except Exception as exc:
             logger.debug(f"[抽签] 读取对话上下文失败: {exc}")
         try:
-            resp = await provider.text_chat(
-                prompt=EXPLAIN_PROMPT.format(message=message),
-                contexts=contexts,
-                system_prompt=await self._persona_prompt(umo),
-            )
+            system_prompt = await self._persona_prompt(umo)
+            prompt_text = EXPLAIN_PROMPT.format(message=message)
+            if provider_id and callable(llm_generate):
+                resp = await llm_generate(
+                    chat_provider_id=provider_id,
+                    prompt=prompt_text,
+                    contexts=contexts,
+                    system_prompt=system_prompt,
+                )
+            else:
+                resp = await provider.text_chat(
+                    prompt=prompt_text,
+                    contexts=contexts,
+                    system_prompt=system_prompt,
+                )
         except Exception as exc:
             logger.error(f"[抽签] 解签失败: {exc}")
             yield event.plain_result("解签失败，请稍后再试")

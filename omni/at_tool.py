@@ -11,8 +11,8 @@ import re
 from typing import Any
 
 from astrbot.api import logger
-from astrbot.core.agent.message import TextPart
-from astrbot.core.message.components import At, Plain
+from astrbot.api.agents import TextPart
+from astrbot.api.message_components import At, Plain
 
 from .markdown2img import MD_PATTERN
 

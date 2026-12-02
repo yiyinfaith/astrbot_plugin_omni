@@ -8,6 +8,20 @@ import re
 import time
 from dataclasses import dataclass, field
 
+try:
+    from astrbot.core.conversation_mgr import ConversationConflictError
+except Exception:  # pragma: no cover
+
+    class ConversationConflictError(Exception):
+        pass
+
+
+CONFLICT_MESSAGE = "当前会话正在处理中，请稍后再试 ❌"
+
+
+def _is_conflict_error(exc: Exception) -> bool:
+    return isinstance(exc, ConversationConflictError) or type(exc).__name__ == "ConversationConflictError"
+
 MAX_ROUNDS = 10
 EXPIRE_SECONDS = 30 * 60
 USAGE = "用法：/回退 [轮数]（1-10，默认 1）；/取消回退 恢复刚才删掉的对话"
@@ -127,7 +141,12 @@ class Rewinder:
                 count = sum(1 for m in history if isinstance(m, dict) and m.get("role") == "user")
                 return f"只有 {count} 轮对话，无法回退 {rounds} 轮 ❌"
             kept, removed = parts
-            await conv_mgr.update_conversation(umo, conversation.cid, history=kept)
+            try:
+                await conv_mgr.update_conversation(umo, conversation.cid, history=kept)
+            except Exception as exc:
+                if _is_conflict_error(exc):
+                    return CONFLICT_MESSAGE
+                raise
             old = self.backups.get(umo)
             if old and old.conversation_id == conversation.cid:
                 self.backups[umo] = Backup(conversation.cid, removed + old.messages, rounds + old.rounds)
@@ -149,6 +168,11 @@ class Rewinder:
                 history = load_history(conversation.history)
             except (ValueError, TypeError):
                 return "对话历史格式异常，无法恢复 ❌"
-            await conv_mgr.update_conversation(umo, backup.conversation_id, history=history + backup.messages)
+            try:
+                await conv_mgr.update_conversation(umo, backup.conversation_id, history=history + backup.messages)
+            except Exception as exc:
+                if _is_conflict_error(exc):
+                    return CONFLICT_MESSAGE
+                raise
             self.drop(umo)
         return f"✅ 已恢复 {backup.rounds} 轮对话"

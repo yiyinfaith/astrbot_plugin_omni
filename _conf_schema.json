@@ -485,6 +485,162 @@
       }
     }
   },
+  "box": {
+    "description": "QQ 资料卡片",
+    "type": "object",
+    "items": {
+      "enable": {
+        "description": "启用",
+        "type": "bool",
+        "default": true,
+        "hint": "`/盒 [@某人/QQ号]`（别名 `/开盒`）和 get_qq_profile 函数工具，支持新群友入群/主动退群自动展示，仅 QQ（aiocqhttp）"
+      },
+      "only_admin": {
+        "description": "仅 Bot 管理员可查询他人",
+        "type": "bool",
+        "default": false,
+        "hint": "查询自己不受限制"
+      },
+      "protect_ids": {
+        "description": "信息保护用户",
+        "type": "list",
+        "default": [],
+        "hint": "填写 QQ 号；Bot 自身与 Bot 管理员默认受保护，除非管理员亲自查询自己"
+      },
+      "autobox": {
+        "description": "自动展示配置",
+        "type": "object",
+        "items": {
+          "white_groups": {
+            "description": "自动展示群聊白名单",
+            "type": "list",
+            "default": [],
+            "hint": "只自动展示白名单群聊的新群友/主动退群成员；留空则所有群聊生效"
+          },
+          "enter": {
+            "description": "自动展示新进群成员",
+            "type": "bool",
+            "default": false
+          },
+          "exit": {
+            "description": "自动展示主动退群成员",
+            "type": "bool",
+            "default": false
+          }
+        }
+      },
+      "display_options": {
+        "description": "信息显示选项",
+        "type": "list",
+        "hint": "勾选表示显示，取消勾选表示不显示",
+        "options": [
+          "QQ号",
+          "UID",
+          "QID",
+          "昵称",
+          "备注",
+          "群昵称",
+          "群头衔",
+          "群身份",
+          "性别",
+          "生日",
+          "星座",
+          "生肖",
+          "年龄",
+          "血型",
+          "电话",
+          "邮箱",
+          "家乡",
+          "现居",
+          "地区",
+          "学校",
+          "职位",
+          "职业",
+          "个性标签",
+          "风险账号",
+          "机器人账号",
+          "隐藏QQ等级",
+          "特权图标",
+          "屏蔽用户",
+          "免打扰",
+          "特别关心",
+          "空间特别关心",
+          "自定义状态",
+          "企点企业",
+          "QQVIP",
+          "年VIP",
+          "VIP等级",
+          "群等级",
+          "QQ等级",
+          "加群时间",
+          "最后发言",
+          "注册时间",
+          "登录天数",
+          "签名"
+        ],
+        "default": [
+          "QQ号",
+          "QID",
+          "昵称",
+          "备注",
+          "群昵称",
+          "群头衔",
+          "群身份",
+          "性别",
+          "生日",
+          "星座",
+          "生肖",
+          "年龄",
+          "血型",
+          "电话",
+          "邮箱",
+          "家乡",
+          "现居",
+          "学校",
+          "职位",
+          "职业",
+          "个性标签",
+          "风险账号",
+          "机器人账号",
+          "隐藏QQ等级",
+          "特权图标",
+          "屏蔽用户",
+          "免打扰",
+          "特别关心",
+          "空间特别关心",
+          "自定义状态",
+          "企点企业",
+          "QQVIP",
+          "年VIP",
+          "VIP等级",
+          "群等级",
+          "QQ等级",
+          "加群时间",
+          "最后发言",
+          "注册时间",
+          "登录天数",
+          "签名"
+        ]
+      },
+      "recall_time": {
+        "description": "撤回时间（秒）",
+        "type": "int",
+        "slider": {
+          "min": 0,
+          "max": 110,
+          "step": 1
+        },
+        "default": 10,
+        "hint": "几秒后撤回资料卡片，设为 0 则不撤回"
+      },
+      "desensitize": {
+        "description": "信息脱敏",
+        "type": "bool",
+        "default": true,
+        "hint": "对公开资料中的 11 位手机号进行打码脱敏"
+      }
+    }
+  },
   "rewind": {
     "description": "对话回退",
     "type": "object",
@@ -493,7 +649,7 @@
         "description": "启用",
         "type": "bool",
         "default": true,
-        "hint": "`/回退 [轮数]`（`/rewind x`）删掉最近几轮对话，默认 1 轮、最多 10 轮；下一次对话前可用 `/取消回退`（`/rewind cancel`）恢复"
+        "hint": "`/回退 [轮数]` 删掉最近几轮对话，默认 1 轮、最多 10 轮；下一次对话前可用 `/取消回退` 恢复"
       }
     }
   },

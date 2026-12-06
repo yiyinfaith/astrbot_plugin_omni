@@ -25,7 +25,8 @@
 | IP / 域名 | `/查IP <IP或域名>`、`/查域名 <域名>` | 归属地与运营商、Whois 注册信息 |
 | B 站查询 | `/B站查询 <UID>` | 基于 AICU 生成用户评论画像图 |
 | 点赞 | `赞我`、`赞@某人`、`/订阅点赞` | 仅 QQ（aiocqhttp）；订阅后每天首次有人点赞时自动给你点赞，再发一次 `/订阅点赞` 取消 |
-| 对话回退 | `/回退 [轮数]`、`/取消回退` | 不满意回复时删掉最近几轮对话（默认 1 轮，最多 10 轮）重新提问；下一次对话前可恢复。英文写法 `/rewind x`、`/rewind cancel` |
+| QQ 资料卡片 | `/盒 [@某人/QQ号]`（别名 `/开盒`） | 仅 QQ（aiocqhttp）；不填目标查自己，支持新群友入群/主动退群自动展示与定时撤回 |
+| 对话回退 | `/回退 [轮数]`、`/取消回退` | 不满意回复时删掉最近几轮对话（默认 1 轮，最多 10 轮）重新提问；下一次对话前可恢复 |
 
 ## 函数工具
 
@@ -44,6 +45,7 @@
 | `get_plugin_status` | 查询当前 Bot 与配置下的插件状态 |
 | `list_plugin_commands` | 列出插件提供的生效指令 |
 | `get_group_members` | 查询当前 QQ 群成员，配合 @ 工具使用，仅 QQ 群聊提供 |
+| `get_qq_profile` | 查询 QQ 用户公开主页资料，可选直接发送资料卡片，仅 QQ 平台提供 |
 
 开启「Markdown 转图片」后，LLM 会把表格、代码块等复杂格式和普通文字打不出来的数学公式写进 `<md></md>`，发送时自动渲染成图片（公式由 MathJax 排版）。
 
@@ -109,6 +111,7 @@
 [llm_executor](https://github.com/TenmaGabriel0721/astrbot_plugin_llm_executor)、
 [command_query](https://github.com/TenmaGabriel0721/astrbot_plugin_command_query)、
 [AstrNa](https://github.com/Sisyphbaous-DT-Project/astrbot_plugin_AstrNa)、
-[AtTool](https://github.com/nuomicici/astrbot_plugin_AtTool)
+[AtTool](https://github.com/nuomicici/astrbot_plugin_AtTool)、
+[box](https://github.com/Zhalslar/astrbot_plugin_box)
 
 遵守本仓库许可证及各上游服务的使用要求。

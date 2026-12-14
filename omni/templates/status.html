@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<style>
+.circle-progress {
+    --progress: 0;
+    --color: black;
+    position: relative;
+}
+.circle-progress .circle-progress-bar {
+    stroke-dasharray: 612.3, 612.3;
+    stroke-dashoffset: calc(612.3 * (1 - var(--progress)));
+    stroke: var(--color);
+    stroke-linecap: round;
+}
+.circle-progress .circle-background {
+    fill: none;
+    stroke: #e4e2e163;
+    stroke-width: 12;
+}
+{% if font_hachi_uri %}
+@font-face {
+    font-family: "HachiMaruPop";
+    src: url("{{ font_hachi_uri }}") format("woff2");
+}
+{% endif %}
+{% if font_gugi_uri %}
+@font-face {
+    font-family: "Gugi";
+    src: url("{{ font_gugi_uri }}") format("woff2");
+}
+{% endif %}
+* {
+    margin: 0;
+    padding: 0;
+    border: 0;
+}
+:root {
+    --main-color: #5546a3;
+}
+#background-page {
+    width: 100%;
+    min-height: 1872px;
+    margin: 0 auto;
+    background-color: #ebe4f2;
+    {% if background_image %}
+    background-image: url("{{ background_image }}");
+    {% endif %}
+    background-size: 100% auto;
+    background-repeat: no-repeat;
+    background-position: top center;
+    padding: 636px 64px 65px;
+    box-sizing: border-box;
+    position: relative;
+}
+#background-page:before {
+    content: "";
+    position: absolute;
+    top: 520px;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    backdrop-filter: blur({{ style.background_blur }}px);
+    background: {{ style.background_color }};
+    z-index: 1;
+    pointer-events: none;
+    -webkit-mask-image: linear-gradient(to bottom, transparent, black 10%, black 90%, transparent);
+    mask-image: linear-gradient(to bottom, transparent, black 8%, black 100%, transparent);
+}
+#background-page .__title {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    position: relative;
+    justify-content: flex-start;
+    z-index: 2;
+}
+#background-page .__title-image {
+    margin-left: 10px;
+    height: 85px;
+    width: 85px;
+    object-fit: cover;
+    order: 0;
+    opacity: {{ style.profile_opacity }};
+    border-radius: 50%;
+    box-shadow: 0 0 10px rgba(0, 0, 0, 0.3);
+    margin-right: 20px;
+}
+#background-page .__footer-image {
+    border-radius: 50%;
+    box-shadow: 0 0 10px rgba(0, 0, 0, 0.3);
+    margin-left: 20px;
+    margin-top: -38px;
+    height: 85px;
+    width: 85px;
+    object-fit: cover;
+    opacity: {{ style.logo_opacity }};
+    z-index: 2;
+    align-items: center;
+}
+#background-page .__dashboard,
+#background-page .__information,
+#background-page .__footer,
+#background-page .__footer-image {
+    position: relative;
+    z-index: 2;
+}
+{% if style.bot_name_colorful %}
+#background-page .__title-text {
+    font-family: "HachiMaruPop", sans-serif;
+    font-size: 70px;
+    line-height: 68px;
+    color: transparent;
+    background: linear-gradient(to right, #fcb5b5, #fcd6ae, #fde8a6, #c3f7b1, #aed6fa, #c4aff5, #f1afcc);
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-stroke: 1px var(--main-color);
+    margin-left: 18px;
+    order: 1;
+}
+{% else %}
+#background-page .__title-text {
+    font-family: "HachiMaruPop", sans-serif;
+    font-size: 60px;
+    line-height: 68px;
+    color: {{ style.bot_name_color }};
+    -webkit-text-stroke: 1px var(--main-color);
+    margin-left: 18px;
+    order: 1;
+}
+{% endif %}
+#background-page .__dashboard {
+    margin-top: 30px;
+    border: {{ style.dashed_thickness }}px dashed {{ style.dashed_color }};
+    padding: 45px;
+    margin-bottom: 14px;
+    border-radius: 10px;
+    list-style: none;
+    display: flex;
+    flex-direction: row;
+    flex-wrap: wrap;
+    gap: 35px;
+}
+#background-page .__dashboard-block {
+    --block-color: black;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    width: calc(50% - 25px);
+    gap: 20px;
+}
+#background-page .__dashboard-block__info {
+    margin-left: 0;
+    flex: 1;
+}
+#background-page .__dashboard-block__info__value {
+    margin-top: 10px;
+    font-size: 35px;
+    font-family: "Gugi", sans-serif;
+    line-height: 56px;
+    color: var(--block-color);
+}
+#background-page .__information {
+    margin-top: 55px;
+    border: {{ style.dashed_thickness }}px dashed {{ style.dashed_color }};
+    padding: 30px;
+    margin-bottom: 14px;
+    border-radius: 10px;
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+#background-page .__information-block {
+    display: flex;
+    flex-direction: row;
+}
+#background-page .__information-block__key {
+    width: 185px;
+}
+#background-page .__information-block__value {
+    flex: 1;
+    word-break: break-word;
+}
+#background-page .__information-block__key,
+#background-page .__information-block__value {
+    line-height: 42px;
+    font-size: 32px;
+    font-family: "Gugi", sans-serif;
+    color: {{ style.info_text_color }};
+}
+#background-page .__footer {
+    margin-top: 50px;
+    font-family: "HachiMaruPop", sans-serif;
+    font-size: 32px;
+    text-align: right;
+    color: #b7a89e;
+    -webkit-text-stroke: 0.5px #ff000091;
+}
+</style>
+<title>status</title>
+</head>
+<body>
+<div id="app">
+    <div id="background-page">
+        <div class="__title">
+            <img src="{{ avatar }}" class="__title-image" alt="Bot Profile" />
+            <span class="__title-text" id="config_name">{{ bot_name }}</span>
+        </div>
+        <ul class="__dashboard" id="config_dashboard">
+            {% for item in dashboard %}
+            <li class="__dashboard-block" style="--block-color: {{ item.color }}">
+                <svg width="112" height="112" viewBox="0 0 200 200"
+                     class="__dashboard-block__progress circle-progress"
+                     style="--progress: {{ item.progress }}; --color: var(--block-color)">
+                    <circle class="circle-shadow" cx="100" cy="100" r="98" fill="none" stroke="rgba(0, 0, 0, 0.15)" stroke-width="3" />
+                    <circle class="circle-background" cx="100" cy="100" r="94" />
+                    <circle class="circle-progress-bar" stroke-linecap="round" cx="100" cy="100" r="94" fill="none" transform="rotate(-93.8 100 100)" stroke-width="12" />
+                    <text x="50%" y="52%" font-family="Gugi, sans-serif" font-size="52" text-anchor="middle" fill="#647394" dy=".3em">{{ item.label }}</text>
+                </svg>
+                <div class="__dashboard-block__info">
+                    <p class="__dashboard-block__info__value">{{ item.title }}</p>
+                </div>
+            </li>
+            {% endfor %}
+        </ul>
+        <ul class="__information" id="config_information">
+            {% for row in information %}
+            <li class="__information-block">
+                <span class="__information-block__key">{{ row.key }}</span>
+                <span class="__information-block__value">{{ row.value }}</span>
+            </li>
+            {% endfor %}
+        </ul>
+        <p class="__footer" id="config_footer">{{ uptime_text }}</p>
+        <img class="__footer-image" src="{{ footer_logo }}" alt="Logo" />
+    </div>
+</div>
+</body>
+</html>

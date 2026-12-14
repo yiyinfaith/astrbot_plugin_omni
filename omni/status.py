@@ -1,0 +1,347 @@
+"""系统状态图：采集宿主机资源并通过 SharedBrowser 渲染状态卡片。"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import platform
+import random
+import re
+import time
+from functools import lru_cache
+from pathlib import Path
+from typing import Any
+
+from astrbot.api import logger
+
+from .browser import SharedBrowser, block_private_requests, is_public_url
+from .common import ASSET_DIR, PLUGIN_DIR
+
+STATUS_DATA_DIR = ASSET_DIR / "status"
+TEMPLATE_PATH = Path(__file__).resolve().parent / "templates" / "status.html"
+DEFAULT_BG_FILES = ("white_saint.txt", "ba.txt")
+FALLBACK_AVATAR = "https://avatars.githubusercontent.com/u/197911947?s=96&v=4"
+FOOTER_LOGO = "https://avatars.githubusercontent.com/u/197911947?s=96&v=4"
+
+DEFAULTS = {
+    "botNameColor": "rgba(85,70,163,0.8)",
+    "Backgroundcolor": "rgba(230, 215, 235, 0.692)",
+    "dashboardTextColor1": "rgba(29,131,190,1)",
+    "dashboardTextColor2": "rgba(149,40,180,1)",
+    "dashboardTextColor3": "rgba(77,166,12,1)",
+    "dashboardTextColor4": "rgba(56,91,119,1)",
+    "systeminformationTextColor": "rgba(25,99,160,1)",
+    "Dashedboxcolor": "rgba(183,168,158,1)",
+}
+
+_RGBA_RE = re.compile(
+    r"^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})(?:\s*,\s*(0|1|0?\.\d+|1\.0+))?\s*\)$",
+    re.IGNORECASE,
+)
+_HEX_RE = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
+
+
+def safe_css_color(value: Any, fallback: str) -> str:
+    """只放行合法 rgb()/rgba()/#hex 颜色字符串，防止 CSS 注入或解析失败。"""
+    text = str(value or "").strip()
+    if _HEX_RE.match(text):
+        return text
+    match = _RGBA_RE.match(text)
+    if match:
+        r, g, b = (int(match.group(i)) for i in (1, 2, 3))
+        if all(0 <= c <= 255 for c in (r, g, b)):
+            alpha = match.group(4)
+            return f"rgba({r},{g},{b},{alpha})" if alpha is not None else f"rgb({r},{g},{b})"
+    return fallback
+
+
+def rgba_to_hex(value: Any, fallback: str = "#5546a3") -> str:
+    """将颜色值安全转为 #rrggbb 十六进制颜色。"""
+    cleaned = safe_css_color(value, fallback)
+    if cleaned.startswith("#"):
+        if len(cleaned) == 4:
+            return "#" + "".join(c * 2 for c in cleaned[1:])
+        return cleaned[:7].lower()
+    match = _RGBA_RE.match(cleaned)
+    if not match:
+        return fallback
+    r, g, b = (int(match.group(i)) for i in (1, 2, 3))
+    return f"#{r:02x}{g:02x}{b:02x}"
+
+
+def _clamp_float(value: Any, lo: float, hi: float, default: float) -> float:
+    try:
+        return max(lo, min(hi, float(value)))
+    except (TypeError, ValueError):
+        return default
+
+
+def _clamp_int(value: Any, lo: int, hi: int, default: int) -> int:
+    try:
+        return max(lo, min(hi, int(float(value))))
+    except (TypeError, ValueError):
+        return default
+
+
+def format_bytes_rate(bytes_count: float) -> str:
+    count = max(0.0, float(bytes_count))
+    if count < 1024:
+        return f"{int(count)} B/s"
+    if count < 1024**2:
+        return f"{count / 1024:.1f} KB/s"
+    if count < 1024**3:
+        return f"{count / (1024**2):.1f} MB/s"
+    return f"{count / (1024**3):.1f} GB/s"
+
+
+def format_uptime(uptime_seconds: float) -> str:
+    seconds = max(0, int(uptime_seconds))
+    days = seconds // 86400
+    hours = (seconds % 86400) // 3600
+    minutes = (seconds % 3600) // 60
+    return f"It has been running  {days} days {hours} hours {minutes} minutes"
+
+
+def _read_cpu_model() -> str:
+    proc_cpuinfo = Path("/proc/cpuinfo")
+    if proc_cpuinfo.is_file():
+        try:
+            for line in proc_cpuinfo.read_text(encoding="utf-8", errors="ignore").splitlines():
+                if line.lower().startswith("model name") and ":" in line:
+                    model = line.split(":", 1)[1].strip()
+                    if model:
+                        return model
+        except OSError:
+            pass
+    return platform.processor() or platform.machine() or "Unknown CPU"
+
+
+@lru_cache(maxsize=4)
+def _font_data_uri(filename: str) -> str:
+    path = PLUGIN_DIR / "fonts" / filename
+    if not path.is_file():
+        return ""
+    encoded = base64.b64encode(path.read_bytes()).decode("ascii")
+    return f"data:font/woff2;base64,{encoded}"
+
+
+@lru_cache(maxsize=4)
+def _load_default_bg_urls() -> tuple[str, ...]:
+    urls: list[str] = []
+    for name in DEFAULT_BG_FILES:
+        path = STATUS_DATA_DIR / name
+        if not path.is_file():
+            continue
+        for line in path.read_text(encoding="utf-8", errors="ignore").splitlines():
+            url = line.strip()
+            if url and is_public_url(url):
+                urls.append(url)
+    return tuple(urls)
+
+
+def pick_background_url(cfg: dict, rng: random.Random | None = None) -> str:
+    """从配置里的默认背景图库和自定义公网 URL 列表中随机挑一张。"""
+    candidates: list[str] = []
+    if cfg.get("is_use_default", True):
+        candidates.extend(_load_default_bg_urls())
+    for raw in cfg.get("background_images") or []:
+        url = str(raw or "").strip()
+        if url and is_public_url(url):
+            candidates.append(url)
+    if not candidates:
+        return ""
+    chooser = rng or random
+    return chooser.choice(candidates)
+
+
+def _sample_static_metrics(
+    cpu_percent: float,
+    net_start: Any,
+    net_end: Any,
+    elapsed: float,
+    plugins_count: int,
+) -> dict[str, Any]:
+    import psutil
+
+    cpu_freq = psutil.cpu_freq()
+    freq_text = f"{cpu_freq.current / 1000:.2f}" if cpu_freq and cpu_freq.current else "N/A"
+    cpu_usage = max(0.0, min(1.0, float(cpu_percent) / 100.0))
+
+    memory = psutil.virtual_memory()
+    swap = psutil.swap_memory()
+    gib = 1024**3
+    mem_total = memory.total / gib
+    mem_used = memory.used / gib
+    mem_usage = max(0.0, min(1.0, memory.percent / 100.0))
+    swap_total = swap.total / gib
+    swap_used = swap.used / gib
+    swap_usage = max(0.0, min(1.0, swap.percent / 100.0)) if swap.total > 0 else 0.0
+
+    total_disk = 0
+    used_disk = 0
+    seen_devices: set[str] = set()
+    for part in psutil.disk_partitions(all=False):
+        if part.device and part.device in seen_devices:
+            continue
+        try:
+            usage = psutil.disk_usage(part.mountpoint)
+        except OSError:
+            continue
+        if part.device:
+            seen_devices.add(part.device)
+        total_disk += usage.total
+        used_disk += usage.used
+    disk_total = total_disk / gib
+    disk_used = used_disk / gib
+    disk_usage = max(0.0, min(1.0, used_disk / total_disk)) if total_disk > 0 else 0.0
+
+    dt = max(0.1, float(elapsed))
+    if net_start is not None and net_end is not None:
+        sent_rate = max(0.0, (net_end.bytes_sent - net_start.bytes_sent) / dt)
+        recv_rate = max(0.0, (net_end.bytes_recv - net_start.bytes_recv) / dt)
+    else:
+        sent_rate = recv_rate = 0.0
+
+    uptime = max(0.0, time.time() - psutil.boot_time())
+    return {
+        "dashboard": [
+            {"label": "CPU", "progress": round(cpu_usage, 4), "title": f"{cpu_usage * 100:.0f}% - {freq_text}Ghz"},
+            {"label": "RAM", "progress": round(mem_usage, 4), "title": f"{mem_used:.2f} / {mem_total:.2f} GB"},
+            {"label": "SWAP", "progress": round(swap_usage, 4), "title": f"{swap_used:.2f} / {swap_total:.2f} GB"},
+            {"label": "DISK", "progress": round(disk_usage, 4), "title": f"{disk_used:.2f} / {disk_total:.2f} GB"},
+        ],
+        "cpu_model": _read_cpu_model(),
+        "system": platform.platform(),
+        "python_version": f"Python {platform.python_version()}",
+        "network_text": f"↑ {format_bytes_rate(sent_rate)} ↓ {format_bytes_rate(recv_rate)}",
+        "plugins_text": f"Loaded {plugins_count} plugins",
+        "uptime_text": format_uptime(uptime),
+    }
+
+
+async def collect_metrics(plugins_count: int, sample_seconds: float = 1.0) -> dict[str, Any]:
+    """非阻塞采集 CPU、内存、磁盘与网速：CPU 与网速共用同一采样窗口。"""
+    import psutil
+
+    def _start():
+        psutil.cpu_percent(interval=None)
+        try:
+            return psutil.net_io_counters()
+        except Exception:
+            return None
+
+    def _end(net_start, elapsed):
+        cpu_pct = psutil.cpu_percent(interval=None)
+        try:
+            net_end = psutil.net_io_counters()
+        except Exception:
+            net_end = None
+        return _sample_static_metrics(cpu_pct, net_start, net_end, elapsed, plugins_count)
+
+    net_start = await asyncio.to_thread(_start)
+    t0 = time.monotonic()
+    if sample_seconds > 0:
+        await asyncio.sleep(sample_seconds)
+    elapsed = max(0.1, time.monotonic() - t0)
+    return await asyncio.to_thread(_end, net_start, elapsed)
+
+
+def render_html(
+    metrics: dict[str, Any],
+    cfg: dict,
+    *,
+    platform_name: str,
+    avatar_url: str,
+    bot_name: str = "AstrBot",
+    background_image: str | None = None,
+) -> str:
+    """使用 autoescape=True 的 Jinja2 模板生成安全 HTML。"""
+    from jinja2 import Environment, select_autoescape
+
+    colors = [
+        rgba_to_hex(cfg.get("dashboardTextColor1"), rgba_to_hex(DEFAULTS["dashboardTextColor1"])),
+        rgba_to_hex(cfg.get("dashboardTextColor2"), rgba_to_hex(DEFAULTS["dashboardTextColor2"])),
+        rgba_to_hex(cfg.get("dashboardTextColor3"), rgba_to_hex(DEFAULTS["dashboardTextColor3"])),
+        rgba_to_hex(cfg.get("dashboardTextColor4"), rgba_to_hex(DEFAULTS["dashboardTextColor4"])),
+    ]
+    dashboard = [
+        {**item, "color": colors[idx]}
+        for idx, item in enumerate(metrics["dashboard"])
+    ]
+    information = [
+        {"key": "CPU", "value": metrics["cpu_model"]},
+        {"key": "System", "value": metrics["system"]},
+        {"key": "Version", "value": metrics["python_version"]},
+        {"key": "Platform", "value": platform_name or "unknown"},
+        {"key": "Network", "value": metrics["network_text"]},
+        {"key": "Plugins", "value": metrics["plugins_text"]},
+    ]
+    bg = background_image if background_image is not None else pick_background_url(cfg)
+    if bg and not is_public_url(bg):
+        bg = ""
+    safe_avatar = avatar_url if (avatar_url and is_public_url(avatar_url)) else FALLBACK_AVATAR
+
+    style = {
+        "bot_name_colorful": bool(cfg.get("botNameColorful", False)),
+        "bot_name_color": safe_css_color(cfg.get("botNameColor"), DEFAULTS["botNameColor"]),
+        "profile_opacity": _clamp_float(cfg.get("botProfileblurs", 0.8), 0.0, 1.0, 0.8),
+        "logo_opacity": _clamp_float(cfg.get("logoblurs", 0.5), 0.0, 1.0, 0.5),
+        "background_blur": _clamp_int(cfg.get("Backgroundblurs", 15), 0, 100, 15),
+        "background_color": safe_css_color(cfg.get("Backgroundcolor"), DEFAULTS["Backgroundcolor"]),
+        "info_text_color": rgba_to_hex(
+            cfg.get("systeminformationTextColor"), rgba_to_hex(DEFAULTS["systeminformationTextColor"])
+        ),
+        "dashed_thickness": _clamp_int(cfg.get("DashedboxThickn", 3), 0, 20, 3),
+        "dashed_color": rgba_to_hex(cfg.get("Dashedboxcolor"), rgba_to_hex(DEFAULTS["Dashedboxcolor"])),
+    }
+
+    env = Environment(autoescape=select_autoescape(["html", "xml"]))
+    template = env.from_string(TEMPLATE_PATH.read_text(encoding="utf-8"))
+    return template.render(
+        bot_name=bot_name,
+        avatar=safe_avatar,
+        footer_logo=FOOTER_LOGO,
+        background_image=bg,
+        font_gugi_uri=_font_data_uri("Gugi-Regular.woff2"),
+        font_hachi_uri=_font_data_uri("HachiMaruPop-Regular.woff2"),
+        style=style,
+        dashboard=dashboard,
+        information=information,
+        uptime_text=metrics["uptime_text"],
+    )
+
+
+def resolve_avatar_url(event: Any) -> str:
+    """QQ 平台使用发送者 QQ 头像，其他平台回退默认头像避免裂图。"""
+    platform_name = str(getattr(event, "get_platform_name", lambda: "")() or "")
+    sender_id = str(getattr(event, "get_sender_id", lambda: "")() or "")
+    if platform_name == "aiocqhttp" and sender_id.isdigit():
+        return f"https://q4.qlogo.cn/headimg_dl?dst_uin={sender_id}&spec=640"
+    return FALLBACK_AVATAR
+
+
+async def render_status_image(
+    browser: SharedBrowser,
+    cfg: dict,
+    *,
+    platform_name: str,
+    avatar_url: str,
+    plugins_count: int,
+    output_path: str,
+) -> str:
+    metrics = await collect_metrics(plugins_count)
+    html_content = render_html(metrics, cfg, platform_name=platform_name, avatar_url=avatar_url)
+
+    instance = await browser.get()
+    context = await instance.new_context(viewport={"width": 1000, "height": 1872})
+    try:
+        await block_private_requests(context)
+        page = await context.new_page()
+        try:
+            await page.set_content(html_content, wait_until="networkidle", timeout=20000)
+        except Exception as exc:
+            logger.warning(f"[系统状态] 页面外部资源加载未完全完成，继续截图: {exc}")
+        await page.screenshot(path=output_path, full_page=True)
+    finally:
+        await context.close()
+    return output_path

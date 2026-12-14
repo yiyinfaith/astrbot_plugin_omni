@@ -29,6 +29,7 @@
 | 上传群相册 | `/上传群相册 [相册名] [拼接条数]` | 仅 QQ（aiocqhttp）群聊；引用图片或文字（支持拼接多条历史消息生成聊天截图）上传到指定或默认群相册 |
 | 对话回退 | `/回退 [轮数]`、`/取消回退` | 不满意回复时删掉最近几轮对话（默认 1 轮，最多 10 轮）重新提问；下一次对话前可恢复 |
 | 重启 AstrBot | `/重启` | 仅 Bot 管理员可用；重启完成后通知耗时与内存，可在配置页开启 Cron 定时重启 |
+| 系统状态 | `/状态`（别名 `/状态查询`） | 渲染 CPU、内存、Swap、磁盘、网速、运行时间与插件数量状态卡片，支持自定义背景图与配色 |
 
 ## 函数工具
 
@@ -75,7 +76,7 @@
 
 ## 运行依赖
 
-- B 站查询和 Markdown 转图片使用 Playwright Chromium，缺失时首次使用会自动执行 `playwright install chromium`。
+- B 站查询、Markdown 转图片和系统状态使用 Playwright Chromium，缺失时首次使用会自动执行 `playwright install chromium`。
 - 二维码识别优先用 pyzbar（Linux 需 `apt install libzbar0`），不可用时自动改用 OpenCV（如已安装）。
 - 数学图像里有中文时需要系统中文字体，如 `apt install fonts-noto-cjk`。
 
@@ -116,6 +117,7 @@
 [AtTool](https://github.com/nuomicici/astrbot_plugin_AtTool)、
 [box](https://github.com/Zhalstar/astrbot_plugin_box)、
 [restart](https://github.com/Zhalstar/astrbot_plugin_restart)、
-[qun_album](https://github.com/Zhalstar/astrbot_plugin_qun_album)
+[qun_album](https://github.com/Zhalstar/astrbot_plugin_qun_album)、
+[status-pro](https://github.com/tinkerbellqwq/astrbot_plugin_status-pro)
 
 遵守本仓库许可证及各上游服务的使用要求。

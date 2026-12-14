@@ -32,6 +32,7 @@ from .omni import (
     rewind,
     runes,
     simple,
+    status,
     tagger,
     translation,
     weather,
@@ -88,6 +89,7 @@ HANDLER_FEATURES = {
     "upload_qun_album": "qun_album",
     "rewind_cmd": "rewind", "cancel_rewind": "rewind",
     "restart_system": "restart",
+    "status_cmd": "status",
 }
 TAG_COMMANDS = {"tag"}
 QR_COMMANDS = {"二维码", "扫码"}
@@ -1432,3 +1434,32 @@ class OmniPlugin(Star):
             self.restart_state.clear()
             logger.error(f"[重启] 触发核心重启失败: {exc}")
             await event.send(event.plain_result(f"❌ 重启失败：{exc}"))
+
+    # ------------------------------------------------------------ 系统状态
+
+    @filter.command("状态", alias={"状态查询"})
+    async def status_cmd(self, event: AstrMessageEvent):
+        """查看系统运行状态图：CPU、内存、磁盘、网络与运行时长"""
+        if not self._on("status"):
+            return
+        output_path = self.temp.new_path(".png", "status")
+        platform_name = getattr(getattr(event, "platform_meta", None), "name", None) or event.get_platform_name()
+        try:
+            stars = self.context.get_all_stars() if hasattr(self.context, "get_all_stars") else []
+            plugins_count = len(stars or [])
+        except Exception:
+            plugins_count = 0
+        try:
+            await status.render_status_image(
+                self.browser,
+                self._cfg("status"),
+                platform_name=str(platform_name or ""),
+                avatar_url=status.resolve_avatar_url(event),
+                plugins_count=plugins_count,
+                output_path=output_path,
+            )
+        except Exception as exc:
+            logger.error(f"[系统状态] 生成状态图片失败: {exc}")
+            yield event.plain_result("生成状态图片失败，请检查配置或运行环境。")
+            return
+        yield event.image_result(output_path)

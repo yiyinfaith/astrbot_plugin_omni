@@ -128,15 +128,14 @@ class BotIdentityEventWrapper:
 
 class LLMExecutorCore:
     """
-    AstrBot LLM 指令执行器插件 v1.3
+    LLM 指令执行器
 
     【核心功能】
     让 LLM 能够代理执行普通插件指令，或以 Bot 自身执行指令，实现自然语言到指令的转换。
 
     【设计理念】
-    - 配合 astrbot_plugin_command_query 使用
-    - command_query 负责：查询指令名（LLM 用 search_command 工具查找指令）
-    - llm_executor 负责：执行指令（LLM 用 execute_command 工具执行指令）
+    - 查询指令名由 search_command 工具负责
+    - 执行指令由 execute_command 工具负责
 
     【工作流程示例】
     1. 用户说："帮我钓鱼"
@@ -165,7 +164,7 @@ class LLMExecutorCore:
         self.forward_threshold = self.config.get('forward_threshold', 1500)
         self.at_position_mode = self.config.get('at_position_mode', 'before_args')
         self.command_at_position_map: dict[str, str] = self.config.get('command_at_position_map', {})
-        logger.info('LLM指令执行器插件已加载 v1.3.0')
+        logger.info('LLM 指令执行器已加载')
         logger.info(f'  - 启用状态: {self.enabled}')
         logger.info(f'  - 白名单: {(self.whitelist if self.whitelist else '无限制')}')
         logger.info(f'  - 黑名单: {(self.blacklist if self.blacklist else '无')}')
@@ -194,7 +193,7 @@ class LLMExecutorCore:
         if not all_stars:
             logger.warning('没有找到任何激活的插件')
             return
-        skip_plugins = {'astrbot', 'astrbot_plugin_llm_executor', 'astrbot_plugin_command_query', 'astrbot-reminder'}
+        skip_plugins = {'astrbot', 'astrbot-reminder'}
         module_to_star = {}
         for star in all_stars:
             plugin_name = getattr(star, 'name', '未知插件')

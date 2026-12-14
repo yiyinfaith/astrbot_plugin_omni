@@ -1,4 +1,4 @@
-"""对话回退（原 astrbot_plugin_llm_amnesia）：删掉最近几轮对话，可在下一次对话前撤销。"""
+"""对话回退：删掉最近几轮对话，可在下一次对话前撤销。"""
 
 from __future__ import annotations
 

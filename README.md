@@ -53,7 +53,7 @@
 
 开启「@ 工具」后，QQ（aiocqhttp）群聊里的 LLM 可以先查成员的 QQ 号，再写 `[at:QQ号]` 真实 @ 群友，`[at:all]` 为 @全体（默认只有群主、管理员或 Bot 管理员的消息才能触发）。QQ 私聊不支持 @，所以私聊不注入提示词，模型误写的标签也会在发送前删掉。流式回复无法转换标签。
 
-开启「上下文与群聊优化」后，可按需提供当前群身份查询工具，并在空闲时自动清理 AstrBot 的临时缓存。工具历史和群聊唤醒控制位于 Decision Engine 的「对话流增强 → 输入增强」。
+「上下文与群聊优化」默认开启：在 QQ 群聊里向 LLM 提供群身份查询工具，并在每天零点后的空闲时段自动清理 AstrBot 的临时缓存。
 
 ## 配置
 
@@ -114,7 +114,7 @@
 [command_query](https://github.com/TenmaGabriel0721/astrbot_plugin_command_query)、
 [AstrNa](https://github.com/Sisyphbaous-DT-Project/astrbot_plugin_AstrNa)、
 [AtTool](https://github.com/nuomicici/astrbot_plugin_AtTool)、
-[box](https://github.com/Zhalslar/astrbot_plugin_box)、
+[box](https://github.com/Zhalstar/astrbot_plugin_box)、
 [restart](https://github.com/Zhalstar/astrbot_plugin_restart)、
 [qun_album](https://github.com/Zhalstar/astrbot_plugin_qun_album)
 

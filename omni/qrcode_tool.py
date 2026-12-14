@@ -1,4 +1,4 @@
-"""二维码生成与识别（原 astrbot_plugin_qrcode，补充了二维码转链接）。"""
+"""二维码生成与识别，支持二维码转链接。"""
 
 from __future__ import annotations
 

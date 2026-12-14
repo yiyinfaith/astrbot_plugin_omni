@@ -1,4 +1,4 @@
-"""Markdown 转图片（原 astrbot_plugin_markdown2img）：LLM 用 <md></md> 包裹的内容渲染成图片。"""
+"""Markdown 转图片：LLM 用 <md></md> 包裹的内容渲染成图片。"""
 
 from __future__ import annotations
 

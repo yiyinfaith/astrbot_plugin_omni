@@ -57,7 +57,7 @@ from .omni.sensoji import EXPLAIN_PROMPT, Sensoji, remove_escaped_emojis
 from .omni.compat.command_query import CommandQueryCore
 from .omni.compat.llm_executor import LLMExecutorCore
 from .omni.compat.modules.auto_cache_cleanup import AutoCacheCleanupModule
-from .omni.compat.modules.group_identity_tools import GroupIdentityToolsModule
+from .omni.compat.modules.group_identity_tools import GROUP_IDENTITY_TOOL_NAMES, GroupIdentityToolsModule
 
 # 关闭某个功能时，从 LLM 请求里移除它的函数工具
 FEATURE_TOOLS = {
@@ -131,9 +131,9 @@ class OmniPlugin(Star):
         except Exception as exc:
             logger.warning(f"[综合插件] 初始化 LLM 指令执行器失败: {exc}")
         context_config = self._cfg("context_optimization")
-        if context_config.get("provide_group_identity_tools", False):
+        if context_config.get("provide_group_identity_tools", True):
             self._group_identity_tools.install()
-        self._cache_cleanup.configure(enabled=context_config.get("auto_cleanup_astrbot_cache", False))
+        self._cache_cleanup.configure(enabled=context_config.get("auto_cleanup_astrbot_cache", True))
         self._cache_cleanup.start()
         if self._on("restart"):
             await self.dashboard_client.initialize()
@@ -212,7 +212,7 @@ class OmniPlugin(Star):
     async def on_llm_request(self, event: AstrMessageEvent, req: ProviderRequest):
         """关闭的功能不把函数工具交给 LLM；开启 Markdown 转图片时注入使用说明。"""
         context_config = self._cfg("context_optimization")
-        if context_config.get("auto_cleanup_astrbot_cache", False):
+        if context_config.get("auto_cleanup_astrbot_cache", True):
             self._cache_cleanup.begin_request_activity()
         if self._on("llm_tools"):
             try:
@@ -228,7 +228,8 @@ class OmniPlugin(Star):
                     for name in names:
                         tool_set.remove_tool(name)
             if not at_tool.supports_at(event):
-                tool_set.remove_tool(at_tool.TOOL_NAME)
+                for name in (at_tool.TOOL_NAME, *GROUP_IDENTITY_TOOL_NAMES):
+                    tool_set.remove_tool(name)
             if not box.supports_box(event):
                 tool_set.remove_tool(box.TOOL_NAME)
         if self._on("markdown2img"):
@@ -239,7 +240,7 @@ class OmniPlugin(Star):
     @filter.on_decorating_result()
     async def on_decorating_result(self, event: AstrMessageEvent):
         """把回复里 <md>...</md> 包裹的内容渲染成图片。"""
-        if self._cfg("context_optimization").get("auto_cleanup_astrbot_cache", False):
+        if self._cfg("context_optimization").get("auto_cleanup_astrbot_cache", True):
             self._cache_cleanup.begin_send_activity()
         if not self._on("markdown2img"):
             return
@@ -273,31 +274,36 @@ class OmniPlugin(Star):
 
     @filter.on_llm_response(priority=1000)
     async def on_llm_response(self, event: AstrMessageEvent, response):
-        if self._cfg("context_optimization").get("auto_cleanup_astrbot_cache", False):
+        if self._cfg("context_optimization").get("auto_cleanup_astrbot_cache", True):
             self._cache_cleanup.end_request_activity()
 
     @filter.on_agent_begin(priority=1000)
     async def on_agent_begin(self, event: AstrMessageEvent, run_context):
-        if self._cfg("context_optimization").get("auto_cleanup_astrbot_cache", False):
+        if self._cfg("context_optimization").get("auto_cleanup_astrbot_cache", True):
             self._cache_cleanup.begin_activity()
 
     @filter.on_agent_done(priority=1000)
     async def on_agent_done(self, event: AstrMessageEvent, run_context, response):
-        if self._cfg("context_optimization").get("auto_cleanup_astrbot_cache", False):
+        if self._cfg("context_optimization").get("auto_cleanup_astrbot_cache", True):
             self._cache_cleanup.end_activity()
 
     @filter.after_message_sent(priority=1000)
     async def on_after_message_sent(self, event: AstrMessageEvent):
-        if self._cfg("context_optimization").get("auto_cleanup_astrbot_cache", False):
+        if self._cfg("context_optimization").get("auto_cleanup_astrbot_cache", True):
             self._cache_cleanup.end_send_activity()
 
     @filter.on_astrbot_loaded(priority=1000)
     async def on_astrbot_loaded(self):
-        if self._cfg("context_optimization").get("auto_cleanup_astrbot_cache", False):
+        if self._cfg("context_optimization").get("auto_cleanup_astrbot_cache", True):
             self._cache_cleanup.start()
+        self._notify_restart_done()  # WebChat 不触发平台加载钩子，在这里补发
 
     @filter.on_platform_loaded()
     async def on_platform_loaded(self):
+        self._notify_restart_done()
+
+    def _notify_restart_done(self) -> None:
+        """发起重启的平台加载后发送完成通知。等待连接放到后台，不拖慢其他平台启动。"""
         if not self._on("restart"):
             return
         state = self.restart_state.load()
@@ -306,6 +312,10 @@ class OmniPlugin(Star):
         platform = self.context.get_platform_inst(state.platform_id)
         if platform is None:
             return
+        self.restart_state.clear()  # 先清除，避免后续平台加载时重复通知
+        self._spawn(self._send_restart_done(platform, state))
+
+    async def _send_restart_done(self, platform, state: restart.RestartState) -> None:
         cfg = self._cfg("restart")
         raw_wait = cfg.get("restart_wait_seconds", 10)
         try:
@@ -323,12 +333,8 @@ class OmniPlugin(Star):
             from astrbot.api.event import MessageChain
 
             await self.context.send_message(session=state.umo, message_chain=MessageChain().message(msg))
-        except asyncio.CancelledError:
-            raise
         except Exception as exc:
             logger.warning(f"[重启] 发送重启完成通知失败: {exc}")
-        finally:
-            self.restart_state.clear()
 
     # ------------------------------------------------------------ 任意消息：等待发图
 
@@ -344,7 +350,7 @@ class OmniPlugin(Star):
             async for result in self._qr_waiting(event):
                 yield result
 
-    # ------------------------------------------------------------ 娱乐小功能（原 meaning）
+    # ------------------------------------------------------------ 娱乐小功能
 
     @filter.command("左右脑互搏")
     async def left_brain(self, event: AstrMessageEvent, rounds: int = 3):
@@ -449,7 +455,7 @@ class OmniPlugin(Star):
             pass
         yield event.plain_result(f"🎨 Emoji合成结果：\n{emojis[0]} + {emojis[1]} =\n查看合成图片：{url}")
 
-    # ------------------------------------------------------------ 对话回退（原 llm_amnesia）
+    # ------------------------------------------------------------ 对话回退
 
     def _conversations(self):
         return getattr(self.context, "conversations", None) or self.context.conversation_manager
@@ -549,7 +555,7 @@ class OmniPlugin(Star):
             return json.dumps({"success": False, "message": "指令查询工具已关闭"}, ensure_ascii=False)
         return await self._command_query.list_plugin_commands(event, **kwargs)
 
-    # ------------------------------------------------------------ @ 工具（原 AtTool）
+    # ------------------------------------------------------------ @ 工具
 
     @filter.llm_tool(name=at_tool.TOOL_NAME)
     async def get_group_members(self, event: AstrMessageEvent, keyword: str = "") -> str:
@@ -571,7 +577,7 @@ class OmniPlugin(Star):
             return
         yield event.plain_result(simple.jrrp(str(event.get_sender_id()), event.get_sender_name()))
 
-    # ------------------------------------------------------------ 精确计算（原 primermath）
+    # ------------------------------------------------------------ 精确计算
 
     @filter.llm_tool(name="calculate")
     async def calculate_tool(self, event: AstrMessageEvent, expression: str) -> str:
@@ -1237,7 +1243,7 @@ class OmniPlugin(Star):
         self.config.save_config()
         yield event.plain_result("订阅成功！我将每天自动为你点赞。再发一次 /订阅点赞 可以取消")
 
-    # ------------------------------------------------------------ QQ 资料卡片（原 astrbot_plugin_box，仅 aiocqhttp）
+    # ------------------------------------------------------------ QQ 资料卡片（仅 aiocqhttp）
 
     def _box_options(self) -> tuple[list[str], bool, int]:
         cfg = self._cfg("box")
@@ -1268,9 +1274,11 @@ class OmniPlugin(Star):
             has_explicit,
             raw_targets,
             only_admin=bool(cfg.get("only_admin", False)),
-            protected_ids=box.protected_set(cfg, self.context),
+            protected_ids=box.protected_set(cfg, self.context, event.unified_msg_origin),
         )
         if not targets:
+            if not raw_targets and has_explicit:
+                await event.send(event.plain_result("没有识别到 QQ 号，用法：/盒 [@某人/QQ号]"))
             event.stop_event()
             return
 
@@ -1284,7 +1292,9 @@ class OmniPlugin(Star):
                 display_options=display_options,
                 desensitize=desensitize,
             )
-            if not result.is_fail():
+            if result.is_fail():
+                await event.send(event.plain_result(f"查询 {tid} 失败：{result.error}"))
+            else:
                 await self._send_box_result(event, result)
         event.stop_event()
 
@@ -1311,7 +1321,7 @@ class OmniPlugin(Star):
         cfg = self._cfg("box")
         if bool(cfg.get("only_admin", False)) and not event.is_admin() and target_id != sender_id:
             return "查询失败：当前配置仅 Bot 管理员可查询他人资料"
-        protected = box.protected_set(cfg, self.context)
+        protected = box.protected_set(cfg, self.context, event.unified_msg_origin)
         if target_id in protected and target_id != sender_id:
             return "查询失败：该用户受信息保护"
 
@@ -1364,7 +1374,7 @@ class OmniPlugin(Star):
             return
         if not user_id.isdigit() or user_id == str(event.get_self_id() or ""):
             return
-        if user_id in box.protected_set(cfg, self.context):
+        if user_id in box.protected_set(cfg, self.context, event.unified_msg_origin):
             return
 
         display_options, desensitize, _ = self._box_options()
@@ -1375,11 +1385,10 @@ class OmniPlugin(Star):
             display_options=display_options,
             desensitize=desensitize,
         )
-        if not result.is_fail():
-            await self._send_box_result(event, result)
-        event.stop_event()
+        # 不终止事件：欢迎、群管等插件还要处理同一条进退群通知
+        await self._send_box_result(event, result)
 
-    # ------------------------------------------------------------ 上传群相册（原 astrbot_plugin_qun_album，仅 aiocqhttp）
+    # ------------------------------------------------------------ 上传群相册（仅 aiocqhttp）
 
     @filter.platform_adapter_type(filter.PlatformAdapterType.AIOCQHTTP)
     @filter.event_message_type(filter.EventMessageType.GROUP_MESSAGE)
@@ -1394,7 +1403,7 @@ class OmniPlugin(Star):
             return
         event.stop_event()
 
-    # ------------------------------------------------------------ 重启与插件重载（原 astrbot_plugin_restart）
+    # ------------------------------------------------------------ 重启与插件重载
 
     @filter.permission_type(filter.PermissionType.ADMIN)
     @filter.command("重启")

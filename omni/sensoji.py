@@ -1,4 +1,4 @@
-"""浅草寺抽签（原 astrbot_plugin_sensoji_pro），签文图片排版与原插件一致。"""
+"""浅草寺抽签。"""
 
 from __future__ import annotations
 
@@ -115,7 +115,7 @@ class Sensoji:
         return render_fortune({"title": title, "message": message}, self.font_dir, self.output_dir)
 
 
-# ---------------------------------------------------------------- 原插件的签文绘图
+# ---------------------------------------------------------------- 签文绘图
 
 
 def render_fortune(data: dict, font_dir: Path, output_dir: Path) -> str:

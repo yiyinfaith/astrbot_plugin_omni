@@ -12,6 +12,7 @@ import aiohttp
 
 PLUGIN_NAME = "astrbot_plugin_omni"
 PLUGIN_DIR = Path(__file__).resolve().parent.parent
+NOTO_FONT_DIR = "qun_album_fonts"  # 插件数据目录下存放思源黑体的子目录
 ASSET_DIR = Path(__file__).resolve().parent / "data"
 UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -95,6 +96,12 @@ async def fetch_image_from_api(url: str, *, params: dict | None = None, seconds:
     if status != 200 or not image:
         raise RuntimeError(f"图片下载失败 HTTP {status}")
     return image
+
+
+def font_file(font_dir: Path, weight: str) -> Path | None:
+    """已下载的 NotoSansSC 字体文件，.ttf 或 .otf 都可以。"""
+    paths = (Path(font_dir) / f"NotoSansSC-{weight}{ext}" for ext in (".ttf", ".otf"))
+    return next((path for path in paths if path.is_file()), None)
 
 
 class TempFiles:

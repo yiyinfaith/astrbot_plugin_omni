@@ -726,7 +726,7 @@
         "description": "定时重启周期（Cron）",
         "type": "string",
         "default": "0 5 * * *",
-        "hint": "5 段 Cron（分 时 日 月 周），例如 `0 5 * * *` 表示每天 5:00 重启"
+        "hint": "5 段 Cron（分 时 日 月 周），例如 `0 5 * * *` 表示每天 5:00 重启。时区跟随 AstrBot 的时区设置；周几请写英文缩写（如 `0 5 * * mon`），写数字时 0 表示周一"
       },
       "restart_start_message": {
         "description": "重启开始消息",
@@ -884,18 +884,18 @@
   "context_optimization": {
     "description": "上下文与群聊优化",
     "type": "object",
-    "hint": "群身份查询与 AstrBot 缓存清理。工具历史和群聊唤醒控制已归入 Decision Engine 的对话流增强。",
+    "hint": "群身份查询与 AstrBot 缓存清理。",
     "items": {
       "provide_group_identity_tools": {
         "type": "bool",
         "description": "提供群身份查询工具",
-        "default": false,
+        "default": true,
         "hint": "允许模型按需查询当前群成员身份、群主、管理员和生日信息。"
       },
       "auto_cleanup_astrbot_cache": {
         "type": "bool",
         "description": "自动清理 AstrBot 缓存",
-        "default": false,
+        "default": true,
         "hint": "每天零点在启动宽限期和最近活动均空闲后清理 cache，不清理 logs。"
       }
     }

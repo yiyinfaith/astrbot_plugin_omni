@@ -1,4 +1,4 @@
-"""Safebooru 图片（原 astrbot_plugin_safebooru）。"""
+"""Safebooru 图片。"""
 
 from __future__ import annotations
 

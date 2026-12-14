@@ -1,4 +1,4 @@
-"""图片标签识别（原 astrbot_plugin_tagger），调用 WD Tagger 类 Gradio 应用。"""
+"""图片标签识别，调用 WD Tagger 类 Gradio 应用。"""
 
 from __future__ import annotations
 

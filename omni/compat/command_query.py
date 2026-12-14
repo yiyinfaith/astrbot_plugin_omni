@@ -18,7 +18,7 @@ from astrbot.core.star import command_management
 
 class CommandQueryCore:
     """
-    AstrBot 指令查询插件 v2.2.0
+    指令查询
 
     【核心功能】
     为 LLM 提供指令查询能力，让 LLM 能够：
@@ -42,7 +42,7 @@ class CommandQueryCore:
         self.context = context
         self.config = config
         self.command_prefix = config.get('command_prefix', '/') if config else '/'
-        logger.info(f'指令查询插件已加载 v2.2.0 (指令前缀: {self.command_prefix})')
+        logger.info(f'指令查询已加载 (指令前缀: {self.command_prefix})')
 
     def _replace_prefix(self, command: str) -> str:
         """
@@ -161,7 +161,7 @@ class CommandQueryCore:
             plugin_name = item.get('plugin') or '未知插件'
             if selected_plugins is not None and (not item.get('reserved', False)) and (plugin_name not in selected_plugins):
                 continue
-            if plugin_name in ['astrbot', 'astrbot_plugin_command_query', 'astrbot-reminder']:
+            if plugin_name in ['astrbot', 'astrbot-reminder']:
                 continue
             command = item.get('effective_command') or item.get('original_command') or item.get('handler_name') or ''
             primary_command = self._normalize_command(command)
@@ -424,7 +424,7 @@ class CommandQueryCore:
         try:
             info = self.context.astrbot_config_mgr.get_conf_info(event.unified_msg_origin)
             scope = json.dumps({'platform_id': event.get_platform_id(), 'platform_type': event.get_platform_name(), 'config_id': info['id'], 'config_name': info['name']}, ensure_ascii=False)
-            marker = '[command_query_plugin_status]'
+            marker = '[omni_plugin_status]'
             if marker not in (request.system_prompt or ''):
                 request.system_prompt = (request.system_prompt or '') + f'\n\n{marker}\n当前消息所属 Bot 和配置：{scope}。回答插件是否启用、插件清单或自身插件功能前，调用 get_plugin_status获取实时状态；列当前启用插件时传 enabled_only=true。目录存在、README 内容、没有找到指令或旧对话都不能证明启用状态。结果只适用于当前 Bot 与配置，不可套用到其他 Bot。'
         except Exception as e:

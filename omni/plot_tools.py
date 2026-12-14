@@ -1,4 +1,4 @@
-"""把原插件的 16 个绘图工具合并成 plot_2d / plot_3d / plot_vectors 三个入口。"""
+"""绘图函数工具的三个入口：plot_2d / plot_3d / plot_vectors。"""
 
 from __future__ import annotations
 

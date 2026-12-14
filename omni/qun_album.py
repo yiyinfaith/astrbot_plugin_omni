@@ -1,4 +1,4 @@
-"""上传群相册（原 astrbot_plugin_qun_album）：引用图片或文字生成 QQ 聊天截图并上传至群相册。"""
+"""上传群相册：引用图片或文字生成 QQ 聊天截图并上传至群相册。"""
 
 from __future__ import annotations
 
@@ -6,19 +6,19 @@ import asyncio
 import base64
 import hashlib
 import io
-import json
 import os
 import re
+import time
 import urllib.request
 from pathlib import Path
 from typing import Any
-from urllib.error import HTTPError, URLError
+from urllib.parse import quote
 
 from PIL import Image, ImageDraw, ImageFont
 
 from astrbot.api import logger
 
-from .common import ASSET_DIR, PLUGIN_DIR, fetch
+from .common import ASSET_DIR, NOTO_FONT_DIR, PLUGIN_DIR, fetch, font_file
 
 try:
     import emoji as _emoji
@@ -50,15 +50,51 @@ except Exception:  # pragma: no cover
 
 try:
     from pilmoji import Pilmoji as _Pilmoji
+    from pilmoji.source import TwitterEmojiSource as _TwitterEmojiSource
+
+    class _EmojiSource(_TwitterEmojiSource):
+        """表情图来自外部 CDN：限制等待时间，取不到时返回 None（按普通文字绘制），不让整张图渲染失败。"""
+
+        REQUEST_KWARGS = {"headers": {"User-Agent": "Mozilla/5.0"}, "timeout": 5}
+        offline_until = 0.0
+
+        def get_emoji(self, emoji: str, /) -> io.BytesIO | None:
+            if time.monotonic() < _EmojiSource.offline_until:
+                return None
+            try:
+                data = self.request(self.BASE_EMOJI_CDN_URL + quote(emoji) + "?style=" + self.STYLE)
+            except Exception as exc:
+                # 网络不通时一分钟内不再尝试，避免逐个表情等待超时
+                _EmojiSource.offline_until = time.monotonic() + 60
+                logger.warning(f"[群相册] 获取表情图片失败，按文字绘制: {exc}")
+                return None
+            try:
+                Image.open(io.BytesIO(data)).verify()
+            except Exception:
+                return None
+            return io.BytesIO(data)
+
+        def get_discord_emoji(self, id: int, /) -> io.BytesIO | None:
+            return None
 except Exception:  # pragma: no cover
     _Pilmoji = None
+    _EmojiSource = None
 
 CORNERS_DIR = ASSET_DIR / "qun_album"
-FONT_MANIFEST_URL = "https://assets.foolsclub.xyz/astrbot/fonts/font_manifest.json"
-FONT_MANIFEST_FILENAME = "font_manifest.json"
+# 思源黑体官方仓库的固定版本，两个地址内容相同，依次尝试
+FONT_BASE_URLS = (
+    "https://cdn.jsdelivr.net/gh/notofonts/noto-cjk@Sans2.004/Sans/SubsetOTF/SC/",
+    "https://raw.githubusercontent.com/notofonts/noto-cjk/Sans2.004/Sans/SubsetOTF/SC/",
+)
+FONT_SHA256 = {
+    "Regular": "faa6c9df652116dde789d351359f3d7e5d2285a2b2a1f04a2d7244df706d5ea9",
+    "Bold": "c6cb5a93abaa9edc8ee7463b7ebb7f42d618d40e6ed2f7a5371c97b0b64767c0",
+}
 DOWNLOAD_TIMEOUT = 120
-HASH_CHUNK_SIZE = 1024 * 1024
 MAX_STITCH_COUNT = 20
+MAX_TEXT_LINES = 200  # 单条消息最多渲染的行数，避免超长图片撑爆内存或超出 JPEG 尺寸上限
+MAX_STITCH_HEIGHT = 60000
+HISTORY_SEARCH_COUNTS = (100, 1000, 2000, 4000, 8000, 16000, 32000)
 AVATAR_URL = "https://q4.qlogo.cn/headimg_dl?dst_uin={user_id}&spec=640"
 IMAGE_EXTENSIONS = (".jpg", ".jpeg", ".png", ".gif", ".webp")
 
@@ -123,128 +159,43 @@ class FontManager:
 
     def __init__(self, font_dir: Path):
         self.font_dir = Path(font_dir)
-        self.manifest_path = self.font_dir / FONT_MANIFEST_FILENAME
-
-    def read_local_manifest(self) -> dict | None:
-        if not self.manifest_path.exists():
-            return None
-        try:
-            manifest = json.loads(self.manifest_path.read_text(encoding="utf-8"))
-            return self.validate_manifest(manifest)
-        except Exception as exc:
-            logger.warning(f"[群相册] 读取本地字体 manifest 失败: {exc}")
-            return None
-
-    def write_manifest(self, manifest: dict) -> None:
-        self.font_dir.mkdir(parents=True, exist_ok=True)
-        self.manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
 
     @staticmethod
-    def validate_manifest(manifest: dict) -> dict:
-        if not isinstance(manifest, dict):
-            raise ValueError("manifest 必须是 JSON object")
-        if manifest.get("schema_version") != 1:
-            raise ValueError("manifest schema_version 不受支持")
-        fonts = manifest.get("fonts")
-        if not isinstance(fonts, list) or not fonts:
-            raise ValueError("manifest 缺少 fonts 列表")
-        for font in fonts:
-            for field in ("name", "version", "url", "sha256"):
-                if not isinstance(font.get(field), str) or not font[field].strip():
-                    raise ValueError(f"fonts[] 缺少或无效字段: {field}")
-            size = font.get("size")
-            if not isinstance(size, int) or size <= 0:
-                raise ValueError("fonts[].size 无效")
-        return manifest
-
-    def fetch_manifest(self) -> dict:
-        request = urllib.request.Request(
-            FONT_MANIFEST_URL,
-            headers={"Accept": "application/json", "User-Agent": "astrbot-plugin-omni/1.0"},
-        )
+    def fetch(url: str) -> bytes:
+        request = urllib.request.Request(url, headers={"User-Agent": "astrbot-plugin-omni/1.0"})
         with urllib.request.urlopen(request, timeout=DOWNLOAD_TIMEOUT) as response:
-            payload = response.read()
-        return self.validate_manifest(json.loads(payload.decode("utf-8")))
+            return response.read()
 
-    @staticmethod
-    def is_update_required(remote_manifest: dict, local_manifest: dict | None) -> bool:
-        if not local_manifest:
-            return True
-        local_fonts = {f["name"]: f for f in local_manifest.get("fonts", [])}
-        for remote_font in remote_manifest.get("fonts", []):
-            local = local_fonts.get(remote_font["name"])
-            if not local:
-                return True
-            for field in ("version", "sha256", "url"):
-                if remote_font.get(field) != local.get(field):
-                    return True
-        return False
-
-    @staticmethod
-    def sha256_file(path: Path) -> str:
-        hasher = hashlib.sha256()
-        with path.open("rb") as f:
-            while chunk := f.read(HASH_CHUNK_SIZE):
-                hasher.update(chunk)
-        return hasher.hexdigest()
-
-    def download_font(self, url: str, dest: Path, expected_sha256: str, expected_size: int) -> None:
-        if dest.exists():
+    def download(self, weight: str) -> None:
+        name = f"NotoSansSC-{weight}.otf"
+        error: Exception | None = None
+        for base in FONT_BASE_URLS:
             try:
-                if self.sha256_file(dest) == expected_sha256.lower():
-                    return
-            except Exception:
-                pass
-
-        self.font_dir.mkdir(parents=True, exist_ok=True)
-        tmp = dest.with_suffix(dest.suffix + ".download")
-        tmp.unlink(missing_ok=True)
-        try:
-            request = urllib.request.Request(url, headers={"User-Agent": "astrbot-plugin-omni/1.0"})
-            with urllib.request.urlopen(request, timeout=DOWNLOAD_TIMEOUT) as resp, tmp.open("wb") as f:
-                while chunk := resp.read(HASH_CHUNK_SIZE):
-                    f.write(chunk)
-            if tmp.stat().st_size != expected_size:
-                raise ValueError(f"文件大小不匹配: expected={expected_size}, actual={tmp.stat().st_size}")
-            if self.sha256_file(tmp) != expected_sha256.lower():
-                raise ValueError("文件 SHA256 校验失败")
-            os.replace(tmp, dest)
-            logger.info(f"[群相册] 字体下载完成: {dest.name}")
-        except Exception:
-            tmp.unlink(missing_ok=True)
-            raise
-
-    def _download_all_sync(self, manifest: dict) -> None:
-        for font in manifest["fonts"]:
-            self.download_font(
-                font["url"],
-                self.font_dir / font["name"],
-                font["sha256"],
-                font["size"],
-            )
+                data = self.fetch(base + name)
+                if hashlib.sha256(data).hexdigest() != FONT_SHA256[weight]:
+                    raise ValueError("文件 SHA256 校验失败")
+                self.font_dir.mkdir(parents=True, exist_ok=True)
+                tmp = self.font_dir / f"{name}.download"
+                tmp.write_bytes(data)
+                os.replace(tmp, self.font_dir / name)
+                logger.info(f"[群相册] 字体下载完成: {name}")
+                return
+            except Exception as exc:
+                error = exc
+        raise error or RuntimeError("没有可用的下载地址")
 
     async def ensure_fonts(self) -> bool:
-        local_manifest = self.read_local_manifest()
-        try:
-            remote_manifest = await asyncio.to_thread(self.fetch_manifest)
-        except (HTTPError, URLError, TimeoutError, ValueError, json.JSONDecodeError) as exc:
-            logger.warning(f"[群相册] 获取字体 manifest 失败: {exc}")
-            return local_manifest is not None
-        except Exception as exc:
-            logger.warning(f"[群相册] 获取字体 manifest 异常: {exc}")
-            return local_manifest is not None
-
-        missing_file = any(not (self.font_dir / f["name"]).exists() for f in remote_manifest["fonts"])
-        if not missing_file and not self.is_update_required(remote_manifest, local_manifest):
-            return True
-
-        try:
-            await asyncio.to_thread(self._download_all_sync, remote_manifest)
-            self.write_manifest(remote_manifest)
-            return True
-        except Exception as exc:
-            logger.warning(f"[群相册] 自动下载字体失败，将回退使用本地内置字体: {exc}")
-            return local_manifest is not None
+        """补齐缺少的字体；下载失败时渲染会改用插件自带字体。"""
+        ok = True
+        for weight in FONT_SHA256:
+            if font_file(self.font_dir, weight):
+                continue
+            try:
+                await asyncio.to_thread(self.download, weight)
+            except Exception as exc:
+                ok = False
+                logger.warning(f"[群相册] 下载字体失败，将使用插件自带字体: {exc}")
+        return ok
 
 
 class MemeRenderer:
@@ -257,21 +208,12 @@ class MemeRenderer:
     def _find_font(self, bold: bool) -> Path | None:
         preferred = "Bold" if bold else "Regular"
         opposite = "Regular" if bold else "Bold"
-        candidates: list[Path] = []
         for weight in (preferred, opposite):
-            for ext in (".ttf", ".otf"):
-                candidates.append(self.font_dir / f"NotoSansSC-{weight}{ext}")
-        # 兜底使用插件自带中文字体，避免无网或 CDN 失效时中文变成方块
-        candidates.extend(
-            [
-                self.fallback_fonts_dir / "box.ttf",
-                self.fallback_fonts_dir / "BGTXT.ttf",
-            ]
-        )
-        for path in candidates:
-            if path.is_file():
+            if path := font_file(self.font_dir, weight):
                 return path
-        return None
+        # 兜底使用插件自带中文字体，避免无网或 CDN 失效时中文变成方块
+        candidates = (self.fallback_fonts_dir / "box.ttf", self.fallback_fonts_dir / "BGTXT.ttf")
+        return next((path for path in candidates if path.is_file()), None)
 
     def _load_font(self, size: int, bold: bool = False) -> ImageFont.FreeTypeFont:
         path = self._find_font(bold)
@@ -324,6 +266,8 @@ class MemeRenderer:
     def _make_dialog_box(self, text: str, name_w: int) -> Image.Image:
         font = self._load_font(55, bold=False)
         lines = self._wrap_text(self._pad_emojis(text), font, 900)
+        if len(lines) > MAX_TEXT_LINES:
+            lines = lines[: MAX_TEXT_LINES - 1] + ["……"]
         ascent, descent = font.getmetrics()
         line_height = ascent + descent
         line_spacing = 4
@@ -357,7 +301,7 @@ class MemeRenderer:
         current_y = 17 + (box_h - 40 - text_height) // 2
         if _Pilmoji:
             emoji_offset_y = max(1, int(descent * 0.9))
-            with _Pilmoji(box, emoji_position_offset=(0, emoji_offset_y)) as pilmoji:
+            with _Pilmoji(box, source=_EmojiSource, emoji_position_offset=(0, emoji_offset_y)) as pilmoji:
                 for line in lines:
                     pilmoji.text((text_x, current_y), line, font=font, fill="black")
                     current_y += line_height + line_spacing
@@ -425,7 +369,7 @@ class MemeRenderer:
             title_img = Image.new("RGBA", (t_w + 20, t_h + 20), (0, 0, 0, 0))
             if _Pilmoji:
                 _, t_descent = label_font.getmetrics()
-                with _Pilmoji(title_img, emoji_position_offset=(0, max(1, int(t_descent * 0.6)))) as pilmoji:
+                with _Pilmoji(title_img, source=_EmojiSource, emoji_position_offset=(0, max(1, int(t_descent * 0.6)))) as pilmoji:
                     pilmoji.text((-t_bbox[0] + 10, -t_bbox[1] + 10), final_title, font=label_font, fill="white")
             else:
                 ImageDraw.Draw(title_img).text(
@@ -492,7 +436,7 @@ class MemeRenderer:
         name_y = 20 + (35 - name_h) // 2
         if _Pilmoji:
             _, n_descent = name_font.getmetrics()
-            with _Pilmoji(canvas, emoji_position_offset=(0, max(1, int(n_descent * 0.6)))) as pilmoji:
+            with _Pilmoji(canvas, source=_EmojiSource, emoji_position_offset=(0, max(1, int(n_descent * 0.6)))) as pilmoji:
                 pilmoji.text((name_x, name_y), name, font=name_font, fill="#868894")
         else:
             ImageDraw.Draw(canvas).text((name_x, name_y), name, font=name_font, fill="#868894")
@@ -508,6 +452,8 @@ class MemeRenderer:
         try:
             width = max(img.width for img in opened)
             total_height = sum(img.height for img in opened)
+            if total_height > MAX_STITCH_HEIGHT:
+                raise ValueError("拼接后的图片过长，请减少拼接条数")
             with Image.new("RGB", (width, total_height), "#eaedf4") as canvas:
                 y = 0
                 for img in opened:
@@ -689,8 +635,8 @@ async def _user_display_name(client: Any, group_id: int, user_id: int) -> str:
     return str(user_id)
 
 
-async def get_message_history(event: Any, count: int) -> list[dict[str, Any]]:
-    """获取被引用消息及其之前共 count 条非空文本消息。"""
+async def get_message_history(event: Any, count: int, *, anchored: bool = False) -> list[dict[str, Any]]:
+    """获取被引用消息及其之前共 count 条非空文本消息。anchored 表示协议端支持以 message_id 为锚点往前取。"""
     reply_seg = get_reply_segment(event)
     if not reply_seg:
         return []
@@ -706,19 +652,22 @@ async def get_message_history(event: Any, count: int) -> list[dict[str, Any]]:
         if not target_time:
             return []
 
-        for search_count in (100, 1000, 2000, 4000, 8000, 16000, 32000):
-            res = await event.bot.get_group_msg_history(
-                group_id=group_id, message_seq=0, count=search_count, reverseOrder=False
-            )
-            messages = res.get("messages", []) if isinstance(res, dict) else res
-            if not messages:
-                continue
-            earliest_time = messages[0].get("time")
-            if earliest_time is None or earliest_time > target_time:
-                continue
-
+        previous_size = 0
+        for search_count in (0, *HISTORY_SEARCH_COUNTS) if anchored else HISTORY_SEARCH_COUNTS:
+            if search_count == 0:
+                # SnowLuma 每次最多返回 200 条，较早的消息只能以它为锚点往前取；多取一些以跳过非文本消息
+                params = {"message_id": int(reply_msg_id), "count": MAX_STITCH_COUNT * 5, "reverse_order": True}
+            else:
+                params = {"message_seq": 0, "count": search_count, "reverseOrder": False}
+            res = await event.bot.get_group_msg_history(group_id=group_id, **params)
+            messages = (res.get("messages") if isinstance(res, dict) else res) or []
             target_idx = next((i for i, m in enumerate(messages) if str(m.get("message_id")) == reply_msg_id), -1)
             if target_idx == -1:
+                if search_count:
+                    # 已覆盖到更早的时间，或协议端不再返回更多消息，继续加大数量也找不到
+                    if len(messages) <= previous_size or (messages[0].get("time") or target_time) < target_time:
+                        break
+                    previous_size = len(messages)
                 continue
 
             collected: list[dict[str, Any]] = []
@@ -758,15 +707,19 @@ async def get_message_history(event: Any, count: int) -> list[dict[str, Any]]:
     return []
 
 
+def _result_unknown(exc: Exception) -> bool:
+    """调用超时时图片可能已经传上去，换方式重传会在相册里留下重复图片。"""
+    return type(exc).__name__ == "NetworkError"
+
+
 class QunAlbumService:
     """群相册上传服务：协议端懒探测、默认相册缓存、文字渲染与多模式上传回退。"""
 
     def __init__(self, data_dir: Path, fonts_dir: Path | None = None):
-        self.font_dir = Path(data_dir) / "qun_album_fonts"
+        self.font_dir = Path(data_dir) / NOTO_FONT_DIR
         self.font_manager = FontManager(self.font_dir)
         self.renderer = MemeRenderer(self.font_dir, fonts_dir or PLUGIN_DIR / "fonts")
-        self._backend: str = "napcat"
-        self._backend_client_id: int | None = None
+        self._backends: dict[int, str] = {}  # id(client) -> 协议端，多个 QQ 平台各自记录
         self._default_album_cache: dict[str, dict[str, str]] = {}
 
     async def ensure_fonts(self) -> bool:
@@ -774,25 +727,24 @@ class QunAlbumService:
 
     async def detect_backend(self, client: Any) -> str:
         if client is None:
-            return self._backend
-        cid = id(client)
-        if self._backend_client_id == cid:
-            return self._backend
-        self._backend_client_id = cid
-        self._backend = "napcat"
+            return "napcat"
+        cached = self._backends.get(id(client))
+        if cached:
+            return cached
         try:
             version_info = await client.api.call_action("get_version_info")
-            app_name = version_info.get("app_name") if isinstance(version_info, dict) else None
-            if app_name is None and isinstance(version_info, dict) and isinstance(version_info.get("data"), dict):
-                app_name = version_info["data"].get("app_name")
-            if app_name == "LLOneBot":
-                self._backend = "llbot"
-            elif app_name == "SnowLuma":
-                self._backend = "snowluma"
-            logger.debug(f"[群相册] 探测协议端: app_name={app_name or 'unknown'}, backend={self._backend}")
         except Exception as exc:
-            logger.warning(f"[群相册] 探测协议端失败，默认按 NapCat 处理: {exc}")
-        return self._backend
+            # 不记录结果，下次再探测，避免一次超时就一直按错误的协议端处理
+            logger.warning(f"[群相册] 探测协议端失败，本次按 NapCat 处理: {exc}")
+            return "napcat"
+        info = version_info if isinstance(version_info, dict) else {}
+        if info.get("app_name") is None and isinstance(info.get("data"), dict):
+            info = info["data"]
+        app_name = info.get("app_name")
+        backend = {"LLOneBot": "llbot", "SnowLuma": "snowluma"}.get(app_name, "napcat")
+        self._backends[id(client)] = backend
+        logger.debug(f"[群相册] 探测协议端: app_name={app_name or 'unknown'}, backend={backend}")
+        return backend
 
     async def get_album_list(self, event: Any) -> list[dict]:
         backend = await self.detect_backend(getattr(event, "bot", None))
@@ -844,6 +796,8 @@ class QunAlbumService:
                     )
                     return
                 except Exception as exc:
+                    if _result_unknown(exc):
+                        raise
                     last_error = exc
                     logger.warning(f"[群相册] 上传失败(llbot/{mode}): {exc}")
             raise last_error or RuntimeError("上传群相册失败")
@@ -871,6 +825,8 @@ class QunAlbumService:
                     )
                 return
             except Exception as exc:
+                if _result_unknown(exc):
+                    raise
                 last_error = exc
                 logger.warning(f"[群相册] 上传失败({backend}/{mode}): {exc}")
         raise last_error or RuntimeError("上传群相册失败")
@@ -935,6 +891,13 @@ class QunAlbumService:
 
     async def upload(self, event: Any, rest: str, cfg: dict, temp_files: Any) -> str | None:
         """执行上传群相册。返回错误提示字符串；上传成功返回 None。"""
+        try:
+            return await self._upload(event, rest, cfg, temp_files)
+        except Exception as exc:
+            logger.error(f"[群相册] 上传群相册失败: {exc}")
+            return f"❌ 上传群相册失败：{exc}"
+
+    async def _upload(self, event: Any, rest: str, cfg: dict, temp_files: Any) -> str | None:
         level_threshold = max(0, int(cfg.get("level_threshold", 0) or 0))
         allowed, current_level = await check_group_level_permission(event, level_threshold)
         if not allowed:
@@ -964,7 +927,13 @@ class QunAlbumService:
                 used_cache = True
             else:
                 album = await self.find_album(event, album_arg)
-                if not album and stitch_count is None and album_arg.isdigit() and 1 <= int(album_arg) <= MAX_STITCH_COUNT:
+                if not album and stitch_count is not None:
+                    # 相册名本身可能以数字结尾，例如“旅行 2024”
+                    full_name = " ".join(rest.split())
+                    album = await self.find_album(event, full_name)
+                    if album:
+                        album_arg, stitch_count = full_name, None
+                elif not album and stitch_count is None and album_arg.isdigit() and 1 <= int(album_arg) <= MAX_STITCH_COUNT:
                     stitch_count = int(album_arg)
                     album_arg = self._config_default_album(cfg, group_id_str) or None
                     resolved_from_config = bool(album_arg)
@@ -987,7 +956,8 @@ class QunAlbumService:
 
         show_title = bool(cfg.get("show_title", True))
         if stitch_count:
-            messages = await get_message_history(event, stitch_count)
+            anchored = await self.detect_backend(getattr(event, "bot", None)) == "snowluma"
+            messages = await get_message_history(event, stitch_count, anchored=anchored)
             if not messages:
                 return "获取历史消息失败，请确保引用了消息且消息存在"
             image_bytes = await self.render_stitched_meme(event, messages, show_title=show_title)
@@ -1002,8 +972,8 @@ class QunAlbumService:
         try:
             try:
                 await self._upload_with_fallback(event, group_id, album_id, resolved_album_name, save_path, image_bytes)
-            except Exception:
-                if not used_cache:
+            except Exception as exc:
+                if not used_cache or _result_unknown(exc):
                     raise
                 self._default_album_cache.pop(group_id_str, None)
                 refreshed = await self.find_album(event, album_arg)
@@ -1012,9 +982,6 @@ class QunAlbumService:
                 album_id = refreshed.get("album_id")
                 resolved_album_name = str(refreshed.get("name") or refreshed.get("album_name") or album_arg or "")
                 await self._upload_with_fallback(event, group_id, album_id, resolved_album_name, save_path, image_bytes)
-        except Exception as exc:
-            logger.error(f"[群相册] 上传图片到相册 {resolved_album_name} 失败: {exc}")
-            return f"❌ 上传群相册失败：{exc}"
         finally:
             save_path.unlink(missing_ok=True)
 

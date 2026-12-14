@@ -1,4 +1,4 @@
-"""卢恩符文占卜（原 astrbot_plugin_runes），提示词与原插件一致。"""
+"""卢恩符文占卜。"""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""今日人品（原 jrrp）与 LLM 精确计算工具（原 primermath）。"""
+"""今日人品与 LLM 精确计算工具。"""
 
 from __future__ import annotations
 

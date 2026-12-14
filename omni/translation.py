@@ -1,4 +1,4 @@
-"""百度翻译（原 astrbot_plugin_Translation）。"""
+"""百度翻译。"""
 
 from __future__ import annotations
 

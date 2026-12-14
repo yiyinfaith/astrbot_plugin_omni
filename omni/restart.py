@@ -1,4 +1,4 @@
-"""重启与插件重载（原 astrbot_plugin_restart）：手动/定时重启 AstrBot 核心与热重载插件。"""
+"""重启与插件重载：手动/定时重启 AstrBot 核心与热重载插件。"""
 
 from __future__ import annotations
 
@@ -125,8 +125,9 @@ async def wait_platform_ready(platform: Any, state: RestartState, wait_seconds: 
         client = platform.get_client() if hasattr(platform, "get_client") else None
         if not client:
             return False
+        # 协议端可能在注册钩子之前就已经连上，此时不会再有连接事件
         on_ws = getattr(client, "on_websocket_connection", None)
-        if callable(on_ws) and timeout_sec > 0:
+        if callable(on_ws) and timeout_sec > 0 and not getattr(client, "_wsr_api_clients", None):
             ws_connected = asyncio.Event()
 
             @on_ws
@@ -178,6 +179,11 @@ async def wait_platform_ready(platform: Any, state: RestartState, wait_seconds: 
         await asyncio.sleep(0.1)
 
 
+def _env(name: str) -> str | None:
+    """读取面板环境变量，优先级与 AstrBot 一致：无前缀的优先于 ASTRBOT_ 前缀。"""
+    return os.environ.get(name) or os.environ.get(f"ASTRBOT_{name}")
+
+
 class DashboardClient:
     """调用本地 AstrBot Dashboard 重启接口（使用本地签发 HS256 JWT）。"""
 
@@ -192,11 +198,29 @@ class DashboardClient:
 
     def restart_url(self) -> str:
         dbc = self._dashboard_config()
-        host = str(dbc.get("host") or "127.0.0.1").strip()
-        if host in {"", "0.0.0.0", "::"}:
+        host = str(_env("DASHBOARD_HOST") or dbc.get("host") or "").strip()
+        if host in {"", "0.0.0.0"}:
             host = "127.0.0.1"
-        port_raw = os.environ.get("DASHBOARD_PORT") or dbc.get("port") or 6185
-        return f"http://{host}:{int(port_raw)}/api/stat/restart-core"
+        elif host == "::":
+            host = "::1"
+        if ":" in host and not host.startswith("["):
+            host = f"[{host}]"
+        port = int(_env("DASHBOARD_PORT") or dbc.get("port") or 6185)
+        scheme = "https" if self._ssl_enabled(dbc) else "http"
+        return f"{scheme}://{host}:{port}/api/stat/restart-core"
+
+    @staticmethod
+    def _ssl_enabled(dbc: dict[str, Any]) -> bool:
+        """与 AstrBot 的判断一致：开启了 SSL 且证书、私钥（及填写了的 CA）文件都存在才算启用。"""
+        ssl_cfg = dbc.get("ssl") if isinstance(dbc.get("ssl"), dict) else {}
+        flag = _env("DASHBOARD_SSL_ENABLE")
+        enabled = bool(ssl_cfg.get("enable")) if flag is None else flag.strip().lower() in {"1", "true", "yes", "on"}
+        cert = _env("DASHBOARD_SSL_CERT") or ssl_cfg.get("cert_file")
+        key = _env("DASHBOARD_SSL_KEY") or ssl_cfg.get("key_file")
+        ca = _env("DASHBOARD_SSL_CA_CERTS") or ssl_cfg.get("ca_certs")
+        if not (enabled and cert and key):
+            return False
+        return all(Path(str(item)).expanduser().is_file() for item in (cert, key, ca) if item)
 
     def _generate_jwt(self) -> str:
         import jwt
@@ -227,14 +251,18 @@ class DashboardClient:
         assert self._session is not None
         headers = {"Authorization": f"Bearer {self._generate_jwt()}"}
         try:
-            async with self._session.post(self.restart_url(), headers=headers) as resp:
+            # 请求只发往本机面板，证书多为自签名或签给外部域名，不做校验
+            async with self._session.post(self.restart_url(), headers=headers, ssl=False) as resp:
                 if resp.status != 200:
                     raise RuntimeError(f"请求失败 [{resp.status}]: {await resp.text()}")
                 body = await resp.json(content_type=None)
                 if isinstance(body, dict) and body.get("status") != "ok":
                     raise RuntimeError(f"业务错误: {body.get('message') or body.get('msg')}")
-        except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
-            # 重启核心时服务端会立即断开连接，属于正常现象
+        except aiohttp.ClientConnectorError as exc:
+            # 根本没连上面板，重启不会发生，不能当作“连接断开”忽略
+            raise RuntimeError(f"无法连接 AstrBot 面板，请确认 WebUI 已启用: {exc}") from exc
+        except (aiohttp.ServerDisconnectedError, aiohttp.ClientOSError, aiohttp.ClientPayloadError, asyncio.TimeoutError) as exc:
+            # 请求已送达，重启核心时服务端会断开连接，属于正常现象
             logger.debug(f"[重启] 触发重启时连接断开（正常现象）: {exc}")
 
 
@@ -267,17 +295,27 @@ class RestartScheduler:
             from apscheduler.schedulers.asyncio import AsyncIOScheduler
             from apscheduler.triggers.cron import CronTrigger
 
-            trigger = CronTrigger.from_crontab(cron_expr)
+            # 传入现成的触发器时不会沿用调度器的时区，必须在这里指定
+            timezone = self._timezone()
+            trigger = CronTrigger.from_crontab(cron_expr, timezone=timezone)
         except Exception as exc:
             logger.error(f"[重启] Cron 表达式错误：{cron_expr} ({exc})")
             return False
 
-        scheduler = AsyncIOScheduler(timezone=self._timezone())
-        scheduler.add_job(self._restart_cb, trigger=trigger, id=self.JOB_ID)
+        scheduler = AsyncIOScheduler(timezone=timezone)
+        # 默认只容忍 1 秒延迟，事件循环稍忙就会漏掉当天的重启
+        scheduler.add_job(self._run, trigger=trigger, id=self.JOB_ID, misfire_grace_time=60)
         scheduler.start()
         self._scheduler = scheduler
         logger.debug(f"[重启] 已注册定时重启：{cron_expr}")
         return True
+
+    async def _run(self) -> None:
+        logger.info("[重启] 到达定时重启时间，开始重启 AstrBot")
+        try:
+            await self._restart_cb()
+        except Exception as exc:
+            logger.error(f"[重启] 定时重启失败: {exc}")
 
     async def shutdown(self) -> None:
         if self._scheduler is not None:

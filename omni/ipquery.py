@@ -1,4 +1,4 @@
-"""IP 地理位置与 Whois 查询（原 astrbot_plugin_ipquery），接口与输出格式保持不变。"""
+"""IP 地理位置与 Whois 查询。"""
 
 from __future__ import annotations
 
@@ -129,7 +129,7 @@ async def fetch_whois_info(domain: str) -> str:
     return WHOIS_ALL_API_FAILED_MESSAGE
 
 
-# ---------------------------------------------------------------- 原插件的输出格式
+# ---------------------------------------------------------------- 输出格式
 
 def format_primary_res(data: dict) -> str:
     """格式化主接口（ip-api.com / 镜像）返回的数据"""

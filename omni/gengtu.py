@@ -1,4 +1,4 @@
-"""梗图抽象猜词（原 astrbot_gengtu），使用柠柚 API。"""
+"""梗图抽象猜词，使用柠柚 API。"""
 
 from __future__ import annotations
 

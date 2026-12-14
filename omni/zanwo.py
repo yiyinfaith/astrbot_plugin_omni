@@ -1,4 +1,4 @@
-"""QQ 点赞（原 astrbot_plugin_zanwo），仅 aiocqhttp。"""
+"""QQ 点赞，仅 aiocqhttp。"""
 
 from __future__ import annotations
 

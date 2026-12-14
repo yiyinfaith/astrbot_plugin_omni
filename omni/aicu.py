@@ -1,4 +1,4 @@
-"""AICU B 站用户评论画像（原 astrbot_plugin_aicu）。"""
+"""AICU B 站用户评论画像。"""
 
 from __future__ import annotations
 

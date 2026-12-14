@@ -1,4 +1,4 @@
-"""天气查询（原 astrbot_plugin_weather），基于心知天气免费 API。"""
+"""天气查询，基于心知天气免费 API。"""
 
 from __future__ import annotations
 
@@ -122,7 +122,7 @@ async def render_forecast(render: Render, city: str, days: list[dict], tips: lis
     })
 
 
-# ---------------------------------------------------------------- 原插件的 HTML 模板
+# ---------------------------------------------------------------- HTML 模板
 
 CURRENT_WEATHER_TEMPLATE = """
 <html>

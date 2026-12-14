@@ -1,4 +1,4 @@
-"""QQ 资料卡片（原 astrbot_plugin_box）：遵循 OneBot v11 协议获取 QQ 用户公开主页资料并渲染成卡片图片。"""
+"""QQ 资料卡片：遵循 OneBot v11 协议获取 QQ 用户公开主页资料并渲染成卡片图片。"""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 from astrbot.api import logger
 
-from .common import command_rest, fetch
+from .common import NOTO_FONT_DIR, command_rest, fetch, font_file
 
 try:
     import emoji as _emoji
@@ -216,8 +216,8 @@ class BoxUserProfile:
             birthday_day=stranger.get("birthday_day"),
             age=age,
             blood_type=stranger.get("kBloodType"),
-            phone_number=str(stranger.get("phoneNum") or ""),
-            email=str(stranger.get("eMail") or ""),
+            phone_number=str(stranger.get("phoneNum") or stranger.get("phone_num") or ""),
+            email=str(stranger.get("eMail") or stranger.get("email") or ""),
             home_town=str(stranger.get("homeTown") or ""),
             area=str(member.get("area") or ""),
             country=str(stranger.get("country") or ""),
@@ -334,7 +334,9 @@ class BoxUserProfile:
                 career = _to_int(self.career)
                 return [f"{label}：{self._get_career(career)}"] if career else []
             case "labels":
-                return [f"{label}：{self.labels}"] if self.labels else []
+                labels = self.labels if isinstance(self.labels, (list, tuple)) else [self.labels]
+                text = "、".join(str(item) for item in labels if item)
+                return [f"{label}：{text}"] if text else []
             case "unfriendly":
                 return [f"{label}：有"] if self.unfriendly else []
             case "is_robot":
@@ -351,7 +353,10 @@ class BoxUserProfile:
                 return [f"{label}：{lvl}级"] if lvl else []
             case "join_time":
                 ts = _to_int(self.join_time)
-                return [f"{label}：{self._format_ts(ts, '%Y-%m-%d')}"] if ts else []
+                if not ts:
+                    return []
+                formatted = self._format_ts(ts, "%Y-%m-%d")
+                return [f"{label}：{formatted}"] if formatted else []
             case "last_sent_time":
                 ts = _to_int(self.last_sent_time)
                 if not ts:
@@ -539,18 +544,29 @@ class CardTheme:
 class CardMaker:
     """把头像与资料行渲染为圆角头像 + 彩色边框卡片 PNG。"""
 
-    def __init__(self, fonts_dir: Path, theme: CardTheme | None = None):
+    def __init__(self, fonts_dir: Path, theme: CardTheme | None = None, fallback_dir: Path | None = None):
         self.fonts_dir = Path(fonts_dir)
+        self.fallback_dir = fallback_dir
         self.theme = theme or CardTheme()
         self._cute_font: ImageFont.FreeTypeFont | None = None
         self._emoji_font: ImageFont.FreeTypeFont | None = None
+        self._fallback_font: ImageFont.FreeTypeFont | None = None
 
-    def _load_fonts(self) -> tuple[ImageFont.FreeTypeFont, ImageFont.FreeTypeFont]:
+    def _load_fonts(self) -> None:
         if self._cute_font is None:
             self._cute_font = ImageFont.truetype(str(self.fonts_dir / "box.ttf"), self.theme.font_size)
         if self._emoji_font is None:
             self._emoji_font = ImageFont.truetype(str(self.fonts_dir / "NotoColorEmoji.ttf"), self.theme.font_size)
-        return self._cute_font, self._emoji_font
+        if self._fallback_font is None and self.fallback_dir and (path := font_file(self.fallback_dir, "Regular")):
+            self._fallback_font = ImageFont.truetype(str(path), self.theme.font_size)
+
+    def _font_for(self, char: str) -> ImageFont.FreeTypeFont:
+        """按字符选字体；主字体缺字（繁体、生僻字等）会画成空白，改用已下载的思源黑体。"""
+        if _is_emoji_char(char):
+            return self._emoji_font
+        if self._fallback_font is None or char.isspace() or self._cute_font.getmask(char).getbbox():
+            return self._cute_font
+        return self._fallback_font if self._fallback_font.getmask(char).getbbox() else self._cute_font
 
     @staticmethod
     def _char_advance(font: ImageFont.FreeTypeFont, char: str) -> float:
@@ -562,23 +578,23 @@ class CardMaker:
         bbox = font.getbbox(char)
         return float(bbox[2] - bbox[0]) if bbox else 0.0
 
-    def _measure_line_width(self, line: str, cute_font: ImageFont.FreeTypeFont, emoji_font: ImageFont.FreeTypeFont) -> int:
-        width = 0.0
-        for char in line:
-            font = emoji_font if _is_emoji_char(char) else cute_font
-            width += self._char_advance(font, char)
+    def _measure_line_width(self, line: str) -> int:
+        width = sum(self._char_advance(self._font_for(char), char) for char in line)
         return max(1, int(width) + 2)
 
     def create(self, avatar: bytes, lines: list[str]) -> bytes:
-        cute_font, emoji_font = self._load_fonts()
-        text_lines = lines or ["暂无可显示的资料"]
-        text_width = max(self._measure_line_width(line, cute_font, emoji_font) for line in text_lines)
+        self._load_fonts()
+        text_lines = [" ".join(line.split()) for line in lines] or ["暂无可显示的资料"]
+        text_width = max(self._measure_line_width(line) for line in text_lines)
         text_height = max(len(text_lines) * self.theme.line_height, 160)
 
         img_height = text_height + self.theme.text_padding * 2
         avatar_size = max(120, text_height)
 
-        avatar_img = Image.open(io.BytesIO(avatar)).convert("RGBA").resize((avatar_size, avatar_size))
+        try:
+            avatar_img = Image.open(io.BytesIO(avatar)).convert("RGBA").resize((avatar_size, avatar_size))
+        except Exception:  # 头像接口偶尔返回的不是图片
+            avatar_img = Image.new("RGBA", (avatar_size, avatar_size), "white")
         img_width = avatar_img.width + text_width + self.theme.text_padding * 2
         img = Image.new("RGBA", (img_width, img_height), self.theme.background_color)
 
@@ -602,17 +618,10 @@ class CardMaker:
             )
             current_x = float(avatar_img.width + self.theme.text_padding)
             for char in line:
-                if _is_emoji_char(char):
-                    draw.text(
-                        (int(current_x), current_y + self.theme.emoji_y_offset),
-                        char,
-                        font=emoji_font,
-                        fill=line_color,
-                    )
-                    current_x += self._char_advance(emoji_font, char)
-                else:
-                    draw.text((int(current_x), current_y), char, font=cute_font, fill=line_color)
-                    current_x += self._char_advance(cute_font, char)
+                font = self._font_for(char)
+                offset = self.theme.emoji_y_offset if font is self._emoji_font else 0
+                draw.text((int(current_x), current_y + offset), char, font=font, fill=line_color)
+                current_x += self._char_advance(font, char)
             current_y += self.theme.line_height
 
         border_color = tuple(random.randint(*self.theme.border_color_range) for _ in range(3)) + (255,)
@@ -631,7 +640,7 @@ class BoxService:
     def __init__(self, data_dir: Path, fonts_dir: Path):
         self.cache_dir = Path(data_dir) / "box_cards"
         self.cache_dir.mkdir(parents=True, exist_ok=True)
-        self.renderer = CardMaker(fonts_dir)
+        self.renderer = CardMaker(fonts_dir, fallback_dir=Path(data_dir) / NOTO_FONT_DIR)
         self._render_lock = asyncio.Lock()
 
     async def get_box_info(
@@ -737,7 +746,10 @@ class BoxService:
 
 
 def extract_targets(event: Any) -> tuple[bool, list[str]]:
-    """提取指令显式指定的目标 QQ 列表。返回 (是否显式指定了目标, 目标 QQ 列表)。"""
+    """提取指令显式指定的目标 QQ 列表。返回 (是否显式指定了目标, 目标 QQ 列表)。
+
+    写了参数但认不出 QQ 号时也算显式指定（目标为空），避免误查发送者自己。
+    """
     import astrbot.api.message_components as Comp
 
     self_id = str(event.get_self_id() or "")
@@ -756,13 +768,18 @@ def extract_targets(event: Any) -> tuple[bool, list[str]]:
         seen.add(uid)
         targets.append(uid)
 
+    rest = " ".join(command_rest(event).split())
     for seg in event.get_messages() or []:
         if isinstance(seg, Comp.At):
             qq = str(getattr(seg, "qq", "") or "")
+            # AstrBot 会把 @ 以“@昵称(QQ号)”写进文本；昵称里可能带数字，先去掉以免误当成 QQ 号
+            mention = " ".join(f"@{getattr(seg, 'name', '') or ''}({qq})".split())
+            rest = rest.replace(mention, " ")
             if qq and qq != "all" and qq != self_id:
                 _add(qq)
 
-    for token in command_rest(event).split():
+    has_explicit = has_explicit or bool(rest.strip())
+    for token in rest.split():
         if token.startswith("@") and token[1:].isdigit():
             _add(token[1:])
         elif token.isdigit():
@@ -771,11 +788,11 @@ def extract_targets(event: Any) -> tuple[bool, list[str]]:
     return has_explicit, targets
 
 
-def protected_set(cfg: dict, context: Any) -> set[str]:
-    """合并配置里的保护列表与 Bot 管理员 ID（仅内存合并，不修改用户配置）。"""
+def protected_set(cfg: dict, context: Any, umo: str | None = None) -> set[str]:
+    """合并配置里的保护列表与当前会话所用配置的 Bot 管理员 ID（仅内存合并，不修改用户配置）。"""
     protected = {str(x).strip() for x in (cfg.get("protect_ids") or []) if str(x).strip()}
     try:
-        admins = context.get_config().get("admins_id", []) if context else []
+        admins = context.get_config(umo=umo).get("admins_id", []) if context else []
         protected.update(str(x).strip() for x in (admins or []) if str(x).strip())
     except Exception:
         pass

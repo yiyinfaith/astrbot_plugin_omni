@@ -1,4 +1,4 @@
-"""原 meaning 插件中保留的功能：左右脑互搏、看看腿、历史上的今天、Emoji 合成、点阵字。"""
+"""娱乐小功能：左右脑互搏、看看腿、历史上的今天、Emoji 合成、点阵字。"""
 
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ ENDINGS = [
 
 
 def battle_prompt(round_index: int) -> tuple[str, str]:
-    """返回 (显示的角色名, system prompt)，与原插件的提示词一致。"""
+    """返回 (显示的角色名, system prompt)。"""
     attacker = CHARACTERS["左脑"] if round_index % 2 == 0 else CHARACTERS["右脑"]
     defender = CHARACTERS["右脑"] if round_index % 2 == 0 else CHARACTERS["左脑"]
     prompt = (

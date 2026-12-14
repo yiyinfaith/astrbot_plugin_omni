@@ -1,4 +1,4 @@
-"""数学函数绘图（原 astrbot_plugin_math_plotter），绘图逻辑与原插件一致。"""
+"""数学函数绘图。"""
 
 from __future__ import annotations
 
@@ -55,7 +55,7 @@ def ensure_cjk_font() -> str | None:
 
 
 class MathPlotterCore:
-    """原 MathPlotter 的全部绘图逻辑，不含 AstrBot 装饰器。"""
+    """全部绘图逻辑，不含 AstrBot 装饰器。"""
 
     def __init__(self, config_getter, plots_dir: str):
         self._config_getter = config_getter

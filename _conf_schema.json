@@ -641,6 +641,59 @@
       }
     }
   },
+  "qun_album": {
+    "description": "上传群相册",
+    "type": "object",
+    "items": {
+      "enable": {
+        "description": "启用",
+        "type": "bool",
+        "default": true,
+        "hint": "仅 QQ（aiocqhttp）群聊：引用图片或文字发送 `/上传群相册 [相册名] [拼接条数]`"
+      },
+      "default_albums": {
+        "description": "群默认上传相册",
+        "type": "template_list",
+        "default": [],
+        "hint": "配置不同群的默认上传相册名；未指定相册名时优先使用此配置，未配置则上传到第一个相册",
+        "templates": {
+          "default": {
+            "name": "群默认相册",
+            "display_item": "group_id",
+            "items": {
+              "group_id": {
+                "description": "群号",
+                "type": "string",
+                "default": ""
+              },
+              "album_name": {
+                "description": "相册名",
+                "type": "string",
+                "default": ""
+              }
+            }
+          }
+        }
+      },
+      "level_threshold": {
+        "description": "群等级限制",
+        "type": "int",
+        "slider": {
+          "min": 0,
+          "max": 100,
+          "step": 1
+        },
+        "default": 0,
+        "hint": "使用 `/上传群相册` 所需的最低群等级，0 为不限制（群主/管理员豁免）"
+      },
+      "show_title": {
+        "description": "显示头衔徽标",
+        "type": "bool",
+        "default": true,
+        "hint": "将引用文字渲染为聊天截图时，是否显示群头衔与等级徽标"
+      }
+    }
+  },
   "rewind": {
     "description": "对话回退",
     "type": "object",

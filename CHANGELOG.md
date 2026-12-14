@@ -1,5 +1,12 @@
 # 更新日志
 
+## v1.1.10
+
+- 整合 [astrbot_plugin_qun_album](https://github.com/Zhalstar/astrbot_plugin_qun_album)（AGPL-3.0）为「上传群相册」功能分组（`qun_album`，仅 QQ `aiocqhttp` 群聊）：
+  - 仅保留 `/上传群相册 [相册名] [拼接条数]` 单条中文指令（不保留英文 `up` 别名与无前缀关键词发图）。
+  - 支持直接上传引用/附带图片，或将引用文字（及上方多条消息拼接）渲染成 QQ 聊天气泡截图上传；兼容 SnowLuma / LLOneBot / NapCat 协议端及多模式上传回退。
+  - 按当前项目架构重写：气泡截图渲染放后台线程执行；上传临时文件统一走 `TempFiles` 并在结束后立即清理；支持插件内置中文字体兜底与后台按需下载 NotoSansSC。
+
 ## v1.1.9
 
 - 整合 [astrbot_plugin_restart](https://github.com/Zhalstar/astrbot_plugin_restart)（AGPL-3.0）为「重启与插件重载」功能分组（`restart`，仅 Bot 管理员可用）：

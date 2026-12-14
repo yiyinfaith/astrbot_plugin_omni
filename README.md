@@ -26,6 +26,7 @@
 | B 站查询 | `/B站查询 <UID>` | 基于 AICU 生成用户评论画像图 |
 | 点赞 | `赞我`、`赞@某人`、`/订阅点赞` | 仅 QQ（aiocqhttp）；订阅后每天首次有人点赞时自动给你点赞，再发一次 `/订阅点赞` 取消 |
 | QQ 资料卡片 | `/盒 [@某人/QQ号]`（别名 `/开盒`） | 仅 QQ（aiocqhttp）；不填目标查自己，支持新群友入群/主动退群自动展示与定时撤回 |
+| 上传群相册 | `/上传群相册 [相册名] [拼接条数]` | 仅 QQ（aiocqhttp）群聊；引用图片或文字（支持拼接多条历史消息生成聊天截图）上传到指定或默认群相册 |
 | 对话回退 | `/回退 [轮数]`、`/取消回退` | 不满意回复时删掉最近几轮对话（默认 1 轮，最多 10 轮）重新提问；下一次对话前可恢复 |
 | 重启与插件重载 | `/重启`、`/定时重启 开\|关`、`/重载 [插件名\|序号\|all]` | 仅 Bot 管理员可用；支持重启完成耗时与内存通知、Cron 定时重启和按序号/名称热重载插件 |
 
@@ -114,6 +115,7 @@
 [AstrNa](https://github.com/Sisyphbaous-DT-Project/astrbot_plugin_AstrNa)、
 [AtTool](https://github.com/nuomicici/astrbot_plugin_AtTool)、
 [box](https://github.com/Zhalslar/astrbot_plugin_box)、
-[restart](https://github.com/Zhalstar/astrbot_plugin_restart)
+[restart](https://github.com/Zhalstar/astrbot_plugin_restart)、
+[qun_album](https://github.com/Zhalstar/astrbot_plugin_qun_album)
 
 遵守本仓库许可证及各上游服务的使用要求。

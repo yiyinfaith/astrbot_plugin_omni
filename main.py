@@ -27,6 +27,7 @@ from .omni import (
     markdown2img,
     plot_tools,
     qrcode_tool,
+    qun_album,
     restart,
     rewind,
     runes,
@@ -84,6 +85,7 @@ HANDLER_FEATURES = {
     "weather_cmd": "weather", "translate_cmd": "translation", "ip_query": "ipquery", "whois_query": "ipquery",
     "aicu_uid": "aicu", "like_me": "zanwo", "subscribe_like": "zanwo",
     "box_cmd": "box", "box_group_notice": "box",
+    "upload_qun_album": "qun_album",
     "rewind_cmd": "rewind", "cancel_rewind": "rewind",
     "restart_system": "restart", "schedule_restart": "restart", "reload_plugin": "restart",
 }
@@ -114,6 +116,7 @@ class OmniPlugin(Star):
         self.rewinder = rewind.Rewinder()
         self.at_tool = at_tool.AtTool(self._cfg("at_tool"))
         self.box = box.BoxService(self.data_dir, PLUGIN_DIR / "fonts")
+        self.qun_album = qun_album.QunAlbumService(self.data_dir, PLUGIN_DIR / "fonts")
         self.restart_state = restart.RestartStateStore(self.data_dir / "restart_state.json")
         self.dashboard_client = restart.DashboardClient(context)
         self.restart_scheduler = restart.RestartScheduler(context, self.dashboard_client.restart)
@@ -137,6 +140,8 @@ class OmniPlugin(Star):
             restart_cfg = self._cfg("restart")
             if restart_cfg.get("timed_restart", False):
                 await self.restart_scheduler.start(str(restart_cfg.get("restart_cron") or restart.DEFAULT_CRON))
+        if self._on("qun_album"):
+            self._spawn(self.qun_album.ensure_fonts())
 
     def _apply_feature_switches(self) -> None:
         """只改内存里的指令启用状态，不写数据库；修改配置后插件重载时重新生效。"""
@@ -1372,6 +1377,21 @@ class OmniPlugin(Star):
         )
         if not result.is_fail():
             await self._send_box_result(event, result)
+        event.stop_event()
+
+    # ------------------------------------------------------------ 上传群相册（原 astrbot_plugin_qun_album，仅 aiocqhttp）
+
+    @filter.platform_adapter_type(filter.PlatformAdapterType.AIOCQHTTP)
+    @filter.event_message_type(filter.EventMessageType.GROUP_MESSAGE)
+    @filter.command("上传群相册")
+    async def upload_qun_album(self, event: AstrMessageEvent):
+        """上传群相册 [相册名] [拼接条数]：引用图片或文字上传到群相册"""
+        if not self._on("qun_album"):
+            return
+        error = await self.qun_album.upload(event, command_rest(event), self._cfg("qun_album"), self.temp)
+        if error:
+            yield event.plain_result(error)
+            return
         event.stop_event()
 
     # ------------------------------------------------------------ 重启与插件重载（原 astrbot_plugin_restart）

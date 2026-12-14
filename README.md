@@ -27,6 +27,7 @@
 | 点赞 | `赞我`、`赞@某人`、`/订阅点赞` | 仅 QQ（aiocqhttp）；订阅后每天首次有人点赞时自动给你点赞，再发一次 `/订阅点赞` 取消 |
 | QQ 资料卡片 | `/盒 [@某人/QQ号]`（别名 `/开盒`） | 仅 QQ（aiocqhttp）；不填目标查自己，支持新群友入群/主动退群自动展示与定时撤回 |
 | 对话回退 | `/回退 [轮数]`、`/取消回退` | 不满意回复时删掉最近几轮对话（默认 1 轮，最多 10 轮）重新提问；下一次对话前可恢复 |
+| 重启与插件重载 | `/重启`、`/定时重启 开\|关`、`/重载 [插件名\|序号\|all]` | 仅 Bot 管理员可用；支持重启完成耗时与内存通知、Cron 定时重启和按序号/名称热重载插件 |
 
 ## 函数工具
 
@@ -112,6 +113,7 @@
 [command_query](https://github.com/TenmaGabriel0721/astrbot_plugin_command_query)、
 [AstrNa](https://github.com/Sisyphbaous-DT-Project/astrbot_plugin_AstrNa)、
 [AtTool](https://github.com/nuomicici/astrbot_plugin_AtTool)、
-[box](https://github.com/Zhalslar/astrbot_plugin_box)
+[box](https://github.com/Zhalslar/astrbot_plugin_box)、
+[restart](https://github.com/Zhalstar/astrbot_plugin_restart)
 
 遵守本仓库许可证及各上游服务的使用要求。

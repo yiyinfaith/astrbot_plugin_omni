@@ -653,6 +653,47 @@
       }
     }
   },
+  "restart": {
+    "description": "重启与插件重载",
+    "type": "object",
+    "items": {
+      "enable": {
+        "description": "启用",
+        "type": "bool",
+        "default": true,
+        "hint": "仅 Bot 管理员可用：`/重启`、`/定时重启 开/关`、`/重载 [插件名|序号|all]`"
+      },
+      "timed_restart": {
+        "description": "定时重启开关",
+        "type": "bool",
+        "default": false,
+        "hint": "开启后按 Cron 表达式定时重启 AstrBot；也可用 `/定时重启 开/关` 切换"
+      },
+      "restart_cron": {
+        "description": "定时重启周期（Cron）",
+        "type": "string",
+        "default": "0 5 * * *",
+        "hint": "5 段 Cron（分 时 日 月 周），例如 `0 5 * * *` 表示每天 5:00 重启"
+      },
+      "restart_start_message": {
+        "description": "重启开始消息",
+        "type": "string",
+        "default": "正在重启 AstrBot…"
+      },
+      "restart_message": {
+        "description": "重启完成消息",
+        "type": "string",
+        "default": "重启完成（耗时{elapsed}秒）\\n内存：{memory}",
+        "hint": "支持 `{elapsed}`（耗时秒数）和 `{memory}`（内存使用情况），不需要内存信息可删除 `{memory}`"
+      },
+      "restart_wait_seconds": {
+        "description": "重启完成通知等待时间（秒）",
+        "type": "int",
+        "default": 10,
+        "hint": "平台重新加载后，最多等待多少秒再尝试发送重启完成通知"
+      }
+    }
+  },
   "at_tool": {
     "description": "@ 工具",
     "type": "object",

@@ -27,6 +27,7 @@ from .omni import (
     markdown2img,
     plot_tools,
     qrcode_tool,
+    restart,
     rewind,
     runes,
     simple,
@@ -84,6 +85,7 @@ HANDLER_FEATURES = {
     "aicu_uid": "aicu", "like_me": "zanwo", "subscribe_like": "zanwo",
     "box_cmd": "box", "box_group_notice": "box",
     "rewind_cmd": "rewind", "cancel_rewind": "rewind",
+    "restart_system": "restart", "schedule_restart": "restart", "reload_plugin": "restart",
 }
 TAG_COMMANDS = {"tag"}
 QR_COMMANDS = {"二维码", "扫码"}
@@ -112,6 +114,9 @@ class OmniPlugin(Star):
         self.rewinder = rewind.Rewinder()
         self.at_tool = at_tool.AtTool(self._cfg("at_tool"))
         self.box = box.BoxService(self.data_dir, PLUGIN_DIR / "fonts")
+        self.restart_state = restart.RestartStateStore(self.data_dir / "restart_state.json")
+        self.dashboard_client = restart.DashboardClient(context)
+        self.restart_scheduler = restart.RestartScheduler(context, self.dashboard_client.restart)
         self._math = None
         self._plot_lock = asyncio.Lock()  # pyplot 不是线程安全的，一次只画一张
         self._background: set[asyncio.Task] = set()
@@ -127,6 +132,11 @@ class OmniPlugin(Star):
             self._group_identity_tools.install()
         self._cache_cleanup.configure(enabled=context_config.get("auto_cleanup_astrbot_cache", False))
         self._cache_cleanup.start()
+        if self._on("restart"):
+            await self.dashboard_client.initialize()
+            restart_cfg = self._cfg("restart")
+            if restart_cfg.get("timed_restart", False):
+                await self.restart_scheduler.start(str(restart_cfg.get("restart_cron") or restart.DEFAULT_CRON))
 
     def _apply_feature_switches(self) -> None:
         """只改内存里的指令启用状态，不写数据库；修改配置后插件重载时重新生效。"""
@@ -140,6 +150,8 @@ class OmniPlugin(Star):
     async def terminate(self):
         self._group_identity_tools.terminate()
         self._cache_cleanup.terminate()
+        await self.restart_scheduler.shutdown()
+        await self.dashboard_client.terminate()
         try:
             await self._llm_executor.terminate()
         except Exception:
@@ -278,6 +290,40 @@ class OmniPlugin(Star):
     async def on_astrbot_loaded(self):
         if self._cfg("context_optimization").get("auto_cleanup_astrbot_cache", False):
             self._cache_cleanup.start()
+
+    @filter.on_platform_loaded()
+    async def on_platform_loaded(self):
+        if not self._on("restart"):
+            return
+        state = self.restart_state.load()
+        if state is None:
+            return
+        platform = self.context.get_platform_inst(state.platform_id)
+        if platform is None:
+            return
+        cfg = self._cfg("restart")
+        raw_wait = cfg.get("restart_wait_seconds", 10)
+        try:
+            wait_seconds = max(0, int(10 if raw_wait is None or raw_wait == "" else raw_wait))
+        except (TypeError, ValueError):
+            wait_seconds = 10
+        try:
+            ready = await restart.wait_platform_ready(platform, state, wait_seconds)
+            if not ready:
+                return
+            msg = restart.format_restart_message(
+                str(cfg.get("restart_message") or restart.DEFAULT_DONE_MESSAGE),
+                time.time() - state.start_ts,
+            )
+            from astrbot.api.event import MessageChain
+
+            await self.context.send_message(session=state.umo, message_chain=MessageChain().message(msg))
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning(f"[重启] 发送重启完成通知失败: {exc}")
+        finally:
+            self.restart_state.clear()
 
     # ------------------------------------------------------------ 任意消息：等待发图
 
@@ -1327,3 +1373,96 @@ class OmniPlugin(Star):
         if not result.is_fail():
             await self._send_box_result(event, result)
         event.stop_event()
+
+    # ------------------------------------------------------------ 重启与插件重载（原 astrbot_plugin_restart）
+
+    def _restart_cfg(self) -> dict:
+        cfg = self.config.get("restart")
+        if not isinstance(cfg, dict):
+            cfg = {}
+            self.config["restart"] = cfg
+        return cfg
+
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    @filter.command("重启")
+    async def restart_system(self, event: AstrMessageEvent):
+        """重启 AstrBot（仅管理员）"""
+        if not self._on("restart"):
+            return
+        cfg = self._cfg("restart")
+        start_msg = str(cfg.get("restart_start_message") or restart.DEFAULT_START_MESSAGE)
+        await event.send(event.plain_result(start_msg))
+        self.restart_state.save(
+            restart.RestartState(
+                platform_id=str(event.get_platform_id() or ""),
+                umo=str(event.unified_msg_origin or ""),
+                start_ts=time.time(),
+                scene=restart.detect_qq_official_scene(event),
+            )
+        )
+        try:
+            await self.dashboard_client.restart()
+        except Exception as exc:
+            self.restart_state.clear()
+            logger.error(f"[重启] 触发核心重启失败: {exc}")
+            await event.send(event.plain_result(f"❌ 重启失败：{exc}"))
+
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    @filter.command("定时重启")
+    async def schedule_restart(self, event: AstrMessageEvent):
+        """定时重启 开/关（仅管理员）"""
+        if not self._on("restart"):
+            return
+        mode = command_rest(event).strip()
+        if mode not in {"开", "关"}:
+            yield event.plain_result("正确格式：/定时重启 开 或 /定时重启 关")
+            return
+        cfg = self._restart_cfg()
+        cron_expr = str(cfg.get("restart_cron") or restart.DEFAULT_CRON).strip()
+        if mode == "开":
+            try:
+                human = restart.cron_to_human(cron_expr)
+            except ValueError as exc:
+                yield event.plain_result(f"❌ 定时重启配置无效：{exc}")
+                return
+            started = await self.restart_scheduler.start(cron_expr)
+            if not started:
+                yield event.plain_result(f"❌ 定时重启启动失败，请检查 Cron 表达式：{cron_expr}")
+                return
+            cfg["timed_restart"] = True
+            self.config.save_config()
+            yield event.plain_result(f"已开启定时重启：{human}")
+        else:
+            await self.restart_scheduler.shutdown()
+            cfg["timed_restart"] = False
+            self.config.save_config()
+            yield event.plain_result("已关闭定时重启")
+
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    @filter.command("重载")
+    async def reload_plugin(self, event: AstrMessageEvent):
+        """重载 [插件名|序号|all]（仅管理员）"""
+        if not self._on("restart"):
+            return
+        from astrbot.core.star.star import star_registry as sr
+
+        stars = list(sr)
+        target = command_rest(event).strip()
+        if not target:
+            yield event.plain_result(restart.format_plugin_list(stars))
+            return
+
+        ok, plugin_key, label = restart.resolve_reload_target(stars, target)
+        if not ok:
+            yield event.plain_result(label)
+            return
+
+        star_manager = getattr(self.context, "_star_manager", None) or getattr(self.context, "star_manager", None)
+        if star_manager is None:
+            yield event.plain_result("重载失败：未找到插件管理器")
+            return
+        success, error_message = await star_manager.reload(plugin_key)
+        if success:
+            yield event.plain_result(f"{label}重载成功")
+        else:
+            yield event.plain_result(f"{label}重载失败：{error_message}")

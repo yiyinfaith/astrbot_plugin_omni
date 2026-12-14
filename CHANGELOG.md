@@ -1,5 +1,9 @@
 # 更新日志
 
+## v1.1.11
+
+- 移除 `/定时重启` 指令，定时重启改为仅在插件配置页开关控制。
+
 ## v1.1.10
 
 - 整合 [astrbot_plugin_qun_album](https://github.com/Zhalstar/astrbot_plugin_qun_album)（AGPL-3.0）为「上传群相册」功能分组（`qun_album`，仅 QQ `aiocqhttp` 群聊）：

@@ -87,7 +87,7 @@ HANDLER_FEATURES = {
     "box_cmd": "box", "box_group_notice": "box",
     "upload_qun_album": "qun_album",
     "rewind_cmd": "rewind", "cancel_rewind": "rewind",
-    "restart_system": "restart", "schedule_restart": "restart", "reload_plugin": "restart",
+    "restart_system": "restart", "reload_plugin": "restart",
 }
 TAG_COMMANDS = {"tag"}
 QR_COMMANDS = {"二维码", "扫码"}
@@ -1396,13 +1396,6 @@ class OmniPlugin(Star):
 
     # ------------------------------------------------------------ 重启与插件重载（原 astrbot_plugin_restart）
 
-    def _restart_cfg(self) -> dict:
-        cfg = self.config.get("restart")
-        if not isinstance(cfg, dict):
-            cfg = {}
-            self.config["restart"] = cfg
-        return cfg
-
     @filter.permission_type(filter.PermissionType.ADMIN)
     @filter.command("重启")
     async def restart_system(self, event: AstrMessageEvent):
@@ -1426,37 +1419,6 @@ class OmniPlugin(Star):
             self.restart_state.clear()
             logger.error(f"[重启] 触发核心重启失败: {exc}")
             await event.send(event.plain_result(f"❌ 重启失败：{exc}"))
-
-    @filter.permission_type(filter.PermissionType.ADMIN)
-    @filter.command("定时重启")
-    async def schedule_restart(self, event: AstrMessageEvent):
-        """定时重启 开/关（仅管理员）"""
-        if not self._on("restart"):
-            return
-        mode = command_rest(event).strip()
-        if mode not in {"开", "关"}:
-            yield event.plain_result("正确格式：/定时重启 开 或 /定时重启 关")
-            return
-        cfg = self._restart_cfg()
-        cron_expr = str(cfg.get("restart_cron") or restart.DEFAULT_CRON).strip()
-        if mode == "开":
-            try:
-                human = restart.cron_to_human(cron_expr)
-            except ValueError as exc:
-                yield event.plain_result(f"❌ 定时重启配置无效：{exc}")
-                return
-            started = await self.restart_scheduler.start(cron_expr)
-            if not started:
-                yield event.plain_result(f"❌ 定时重启启动失败，请检查 Cron 表达式：{cron_expr}")
-                return
-            cfg["timed_restart"] = True
-            self.config.save_config()
-            yield event.plain_result(f"已开启定时重启：{human}")
-        else:
-            await self.restart_scheduler.shutdown()
-            cfg["timed_restart"] = False
-            self.config.save_config()
-            yield event.plain_result("已关闭定时重启")
 
     @filter.permission_type(filter.PermissionType.ADMIN)
     @filter.command("重载")

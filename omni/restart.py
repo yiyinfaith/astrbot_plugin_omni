@@ -1,4 +1,4 @@
-"""重启与插件重载：手动/定时重启 AstrBot 核心与热重载插件。"""
+"""手动/定时重启 AstrBot 核心，并在重启完成后通知。"""
 
 from __future__ import annotations
 
@@ -324,61 +324,3 @@ class RestartScheduler:
             except Exception:
                 pass
             self._scheduler = None
-
-
-def visible_plugins(stars: list[Any]) -> list[Any]:
-    return [meta for meta in stars if not getattr(meta, "reserved", False)]
-
-
-def format_plugin_list(stars: list[Any]) -> str:
-    visible = visible_plugins(stars)
-    if not visible:
-        return "暂无插件"
-    lines = ["需指定插件序号（或插件名 / all）："]
-    for idx, meta in enumerate(visible, start=1):
-        show = getattr(meta, "display_name", None) or getattr(meta, "name", "")
-        lines.append(f"{idx}. {show}")
-    return "\n".join(lines)
-
-
-def resolve_reload_target(stars: list[Any], target: str) -> tuple[bool, str | None, str]:
-    """解析 /重载 参数。返回 (是否成功, plugin_key(None表示全部), 失败提示或展示名)。"""
-    visible = visible_plugins(stars)
-    if not visible:
-        return False, None, "暂无插件"
-
-    raw = (target or "").strip()
-    if raw.lower() == "all":
-        return True, None, "所有插件"
-
-    if raw.isdigit():
-        idx = int(raw) - 1
-        if 0 <= idx < len(visible):
-            meta = visible[idx]
-            name = str(getattr(meta, "name", "") or "")
-            show = str(getattr(meta, "display_name", None) or name).removeprefix("astrbot_plugin_")
-            return True, name, show
-        return False, None, "序号超出范围"
-
-    # 先精确匹配内部名或展示名，再子串匹配
-    lowered = raw.lower()
-    matched = None
-    for meta in visible:
-        name = str(getattr(meta, "name", "") or "")
-        display = str(getattr(meta, "display_name", "") or "")
-        if lowered in {name.lower(), display.lower()}:
-            matched = meta
-            break
-    if matched is None:
-        for meta in visible:
-            name = str(getattr(meta, "name", "") or "")
-            display = str(getattr(meta, "display_name", "") or "")
-            if lowered in display.lower() or lowered in name.lower():
-                matched = meta
-                break
-    if matched is None:
-        return False, None, "未找到该插件"
-
-    plugin_key = str(getattr(matched, "name", "") or "")
-    show = str(getattr(matched, "display_name", None) or plugin_key).removeprefix("astrbot_plugin_")
-    return True, plugin_key, show

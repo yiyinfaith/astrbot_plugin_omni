@@ -87,7 +87,7 @@ HANDLER_FEATURES = {
     "box_cmd": "box", "box_group_notice": "box",
     "upload_qun_album": "qun_album",
     "rewind_cmd": "rewind", "cancel_rewind": "rewind",
-    "restart_system": "restart", "reload_plugin": "restart",
+    "restart_system": "restart",
 }
 TAG_COMMANDS = {"tag"}
 QR_COMMANDS = {"二维码", "扫码"}
@@ -1276,9 +1276,16 @@ class OmniPlugin(Star):
             only_admin=bool(cfg.get("only_admin", False)),
             protected_ids=box.protected_set(cfg, self.context, event.unified_msg_origin),
         )
+        denied = [tid for tid in raw_targets if tid not in targets]
+        if denied:
+            if bool(cfg.get("only_admin", False)) and not event.is_admin():
+                reason = "仅 Bot 管理员可以查询他人资料"
+            else:
+                reason = f"{'、'.join(denied)} 受信息保护，无法查询"
+            await event.send(event.plain_result(reason))
+        elif not targets and has_explicit:
+            await event.send(event.plain_result("没有识别到 QQ 号，用法：/盒 [@某人/QQ号]"))
         if not targets:
-            if not raw_targets and has_explicit:
-                await event.send(event.plain_result("没有识别到 QQ 号，用法：/盒 [@某人/QQ号]"))
             event.stop_event()
             return
 
@@ -1397,13 +1404,10 @@ class OmniPlugin(Star):
         """上传群相册 [相册名] [拼接条数]：引用图片或文字上传到群相册"""
         if not self._on("qun_album"):
             return
-        error = await self.qun_album.upload(event, command_rest(event), self._cfg("qun_album"), self.temp)
-        if error:
-            yield event.plain_result(error)
-            return
-        event.stop_event()
+        text = await self.qun_album.upload(event, command_rest(event), self._cfg("qun_album"), self.temp)
+        yield event.plain_result(text)
 
-    # ------------------------------------------------------------ 重启与插件重载
+    # ------------------------------------------------------------ 重启 AstrBot
 
     @filter.permission_type(filter.PermissionType.ADMIN)
     @filter.command("重启")
@@ -1428,32 +1432,3 @@ class OmniPlugin(Star):
             self.restart_state.clear()
             logger.error(f"[重启] 触发核心重启失败: {exc}")
             await event.send(event.plain_result(f"❌ 重启失败：{exc}"))
-
-    @filter.permission_type(filter.PermissionType.ADMIN)
-    @filter.command("重载")
-    async def reload_plugin(self, event: AstrMessageEvent):
-        """重载 [插件名|序号|all]（仅管理员）"""
-        if not self._on("restart"):
-            return
-        from astrbot.core.star.star import star_registry as sr
-
-        stars = list(sr)
-        target = command_rest(event).strip()
-        if not target:
-            yield event.plain_result(restart.format_plugin_list(stars))
-            return
-
-        ok, plugin_key, label = restart.resolve_reload_target(stars, target)
-        if not ok:
-            yield event.plain_result(label)
-            return
-
-        star_manager = getattr(self.context, "_star_manager", None) or getattr(self.context, "star_manager", None)
-        if star_manager is None:
-            yield event.plain_result("重载失败：未找到插件管理器")
-            return
-        success, error_message = await star_manager.reload(plugin_key)
-        if success:
-            yield event.plain_result(f"{label}重载成功")
-        else:
-            yield event.plain_result(f"{label}重载失败：{error_message}")

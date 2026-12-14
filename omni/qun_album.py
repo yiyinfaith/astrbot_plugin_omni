@@ -889,15 +889,15 @@ class QunAlbumService:
                 return str(entry.get("album_name") or "").strip()
         return ""
 
-    async def upload(self, event: Any, rest: str, cfg: dict, temp_files: Any) -> str | None:
-        """执行上传群相册。返回错误提示字符串；上传成功返回 None。"""
+    async def upload(self, event: Any, rest: str, cfg: dict, temp_files: Any) -> str:
+        """执行上传群相册，返回要回复给用户的结果文字。"""
         try:
             return await self._upload(event, rest, cfg, temp_files)
         except Exception as exc:
             logger.error(f"[群相册] 上传群相册失败: {exc}")
             return f"❌ 上传群相册失败：{exc}"
 
-    async def _upload(self, event: Any, rest: str, cfg: dict, temp_files: Any) -> str | None:
+    async def _upload(self, event: Any, rest: str, cfg: dict, temp_files: Any) -> str:
         level_threshold = max(0, int(cfg.get("level_threshold", 0) or 0))
         allowed, current_level = await check_group_level_permission(event, level_threshold)
         if not allowed:
@@ -986,4 +986,4 @@ class QunAlbumService:
             save_path.unlink(missing_ok=True)
 
         logger.info(f"[群相册] 上传图片到相册 {resolved_album_name} 成功")
-        return None
+        return f"✅ 已上传到群相册「{resolved_album_name}」" if resolved_album_name else "✅ 已上传到群相册"

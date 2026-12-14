@@ -707,14 +707,14 @@
     }
   },
   "restart": {
-    "description": "重启与插件重载",
+    "description": "重启 AstrBot",
     "type": "object",
     "items": {
       "enable": {
         "description": "启用",
         "type": "bool",
         "default": true,
-        "hint": "仅 Bot 管理员可用：`/重启`、`/重载 [插件名|序号|all]`；定时重启在下方开关配置"
+        "hint": "仅 Bot 管理员可用：`/重启`；定时重启在下方开关配置"
       },
       "timed_restart": {
         "description": "定时重启开关",

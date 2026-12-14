@@ -16,13 +16,20 @@ from typing import Any
 from astrbot.api import logger
 
 from .browser import SharedBrowser, block_private_requests, is_public_url
-from .common import ASSET_DIR, PLUGIN_DIR
+from .common import ASSET_DIR
 
 STATUS_DATA_DIR = ASSET_DIR / "status"
 TEMPLATE_PATH = Path(__file__).resolve().parent / "templates" / "status.html"
 DEFAULT_BG_FILES = ("white_saint.txt", "ba.txt")
 FALLBACK_AVATAR = "https://avatars.githubusercontent.com/u/197911947?s=96&v=4"
 FOOTER_LOGO = "https://avatars.githubusercontent.com/u/197911947?s=96&v=4"
+MAX_CUSTOM_FONT_BYTES = 15 * 1024 * 1024
+FONT_FORMATS: dict[str, tuple[str, str]] = {
+    ".ttf": ("font/ttf", "truetype"),
+    ".otf": ("font/otf", "opentype"),
+    ".woff": ("font/woff", "woff"),
+    ".woff2": ("font/woff2", "woff2"),
+}
 
 DEFAULTS = {
     "botNameColor": "rgba(85,70,163,0.8)",
@@ -123,13 +130,44 @@ def _read_cpu_model() -> str:
     return platform.processor() or platform.machine() or "Unknown CPU"
 
 
-@lru_cache(maxsize=4)
-def _font_data_uri(filename: str) -> str:
-    path = PLUGIN_DIR / "fonts" / filename
-    if not path.is_file():
-        return ""
-    encoded = base64.b64encode(path.read_bytes()).decode("ascii")
-    return f"data:font/woff2;base64,{encoded}"
+@lru_cache(maxsize=8)
+def _encode_font_cached(path_str: str, mtime_ns: int, size: int, mime: str, css_format: str) -> dict[str, str]:
+    encoded = base64.b64encode(Path(path_str).read_bytes()).decode("ascii")
+    return {"uri": f"data:{mime};base64,{encoded}", "format": css_format}
+
+
+def resolve_uploaded_font(raw_value: Any, data_dir: Path | None) -> dict[str, str] | None:
+    """解析用户在配置页上传的字体文件（位于插件数据目录下），非法或缺失时返回 None 回退系统默认字体。"""
+    if data_dir is None or not raw_value:
+        return None
+    if isinstance(raw_value, str):
+        candidates = [raw_value]
+    elif isinstance(raw_value, list):
+        candidates = [str(item) for item in raw_value if item]
+    else:
+        return None
+
+    root = Path(data_dir).resolve(strict=False)
+    for item in candidates:
+        rel = item.strip().replace("\\", "/")
+        if not rel or rel.startswith("/") or ".." in Path(rel).parts:
+            continue
+        target = (root / rel).resolve(strict=False)
+        try:
+            target.relative_to(root)
+        except ValueError:
+            continue
+        fmt = FONT_FORMATS.get(target.suffix.lower())
+        if fmt is None or not target.is_file():
+            continue
+        try:
+            stat = target.stat()
+            if stat.st_size <= 0 or stat.st_size > MAX_CUSTOM_FONT_BYTES:
+                continue
+            return _encode_font_cached(str(target), stat.st_mtime_ns, stat.st_size, fmt[0], fmt[1])
+        except OSError:
+            continue
+    return None
 
 
 @lru_cache(maxsize=4)
@@ -286,6 +324,7 @@ def render_html(
     avatar_url: str,
     bot_name: str = "AstrBot",
     background_image: str | None = None,
+    data_dir: Path | None = None,
 ) -> str:
     """使用 autoescape=True 的 Jinja2 模板生成安全 HTML。"""
     from jinja2 import Environment, select_autoescape
@@ -327,6 +366,9 @@ def render_html(
         "dashed_color": rgba_to_hex(cfg.get("Dashedboxcolor"), rgba_to_hex(DEFAULTS["Dashedboxcolor"])),
     }
 
+    title_font = resolve_uploaded_font(cfg.get("title_font"), data_dir)
+    body_font = resolve_uploaded_font(cfg.get("body_font"), data_dir)
+
     env = Environment(autoescape=select_autoescape(["html", "xml"]))
     template = env.from_string(TEMPLATE_PATH.read_text(encoding="utf-8"))
     return template.render(
@@ -334,8 +376,8 @@ def render_html(
         avatar=safe_avatar,
         footer_logo=FOOTER_LOGO,
         background_image=bg,
-        font_gugi_uri=_font_data_uri("Gugi-Regular.woff2"),
-        font_hachi_uri=_font_data_uri("HachiMaruPop-Regular.woff2"),
+        title_font=title_font,
+        body_font=body_font,
         style=style,
         dashboard=dashboard,
         information=information,
@@ -360,9 +402,16 @@ async def render_status_image(
     avatar_url: str,
     plugins_count: int,
     output_path: str,
+    data_dir: Path | None = None,
 ) -> str:
     metrics = await collect_metrics(plugins_count)
-    html_content = render_html(metrics, cfg, platform_name=platform_name, avatar_url=avatar_url)
+    html_content = render_html(
+        metrics,
+        cfg,
+        platform_name=platform_name,
+        avatar_url=avatar_url,
+        data_dir=data_dir,
+    )
 
     instance = await browser.get()
     context = await instance.new_context(viewport={"width": 1000, "height": 1872})

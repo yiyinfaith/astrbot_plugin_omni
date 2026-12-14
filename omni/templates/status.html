@@ -20,16 +20,16 @@
     stroke: #e4e2e163;
     stroke-width: 12;
 }
-{% if font_hachi_uri %}
+{% if title_font %}
 @font-face {
-    font-family: "HachiMaruPop";
-    src: url("{{ font_hachi_uri }}") format("woff2");
+    font-family: "OmniStatusTitle";
+    src: url("{{ title_font.uri }}") format("{{ title_font.format }}");
 }
 {% endif %}
-{% if font_gugi_uri %}
+{% if body_font %}
 @font-face {
-    font-family: "Gugi";
-    src: url("{{ font_gugi_uri }}") format("woff2");
+    font-family: "OmniStatusBody";
+    src: url("{{ body_font.uri }}") format("{{ body_font.format }}");
 }
 {% endif %}
 * {
@@ -114,7 +114,7 @@
 }
 {% if style.bot_name_colorful %}
 #background-page .__title-text {
-    font-family: "HachiMaruPop", sans-serif;
+    {% if title_font %}font-family: "OmniStatusTitle";{% endif %}
     font-size: 70px;
     line-height: 68px;
     color: transparent;
@@ -127,7 +127,7 @@
 }
 {% else %}
 #background-page .__title-text {
-    font-family: "HachiMaruPop", sans-serif;
+    {% if title_font %}font-family: "OmniStatusTitle";{% endif %}
     font-size: 60px;
     line-height: 68px;
     color: {{ style.bot_name_color }};
@@ -164,7 +164,7 @@
 #background-page .__dashboard-block__info__value {
     margin-top: 10px;
     font-size: 35px;
-    font-family: "Gugi", sans-serif;
+    {% if body_font %}font-family: "OmniStatusBody";{% endif %}
     line-height: 56px;
     color: var(--block-color);
 }
@@ -194,12 +194,12 @@
 #background-page .__information-block__value {
     line-height: 42px;
     font-size: 32px;
-    font-family: "Gugi", sans-serif;
+    {% if body_font %}font-family: "OmniStatusBody";{% endif %}
     color: {{ style.info_text_color }};
 }
 #background-page .__footer {
     margin-top: 50px;
-    font-family: "HachiMaruPop", sans-serif;
+    {% if title_font %}font-family: "OmniStatusTitle";{% endif %}
     font-size: 32px;
     text-align: right;
     color: #b7a89e;
@@ -227,7 +227,7 @@
                     <circle class="circle-shadow" cx="100" cy="100" r="98" fill="none" stroke="rgba(0, 0, 0, 0.15)" stroke-width="3" />
                     <circle class="circle-background" cx="100" cy="100" r="94" />
                     <circle class="circle-progress-bar" stroke-linecap="round" cx="100" cy="100" r="94" fill="none" transform="rotate(-93.8 100 100)" stroke-width="12" />
-                    <text x="50%" y="52%" font-family="Gugi, sans-serif" font-size="52" text-anchor="middle" fill="#647394" dy=".3em">{{ item.label }}</text>
+                    <text x="50%" y="52%" {% if body_font %}font-family="OmniStatusBody" {% endif %}font-size="52" text-anchor="middle" fill="#647394" dy=".3em">{{ item.label }}</text>
                 </svg>
                 <div class="__dashboard-block__info">
                     <p class="__dashboard-block__info__value">{{ item.title }}</p>

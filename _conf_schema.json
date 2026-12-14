@@ -839,6 +839,30 @@
         "description": "虚线框颜色",
         "type": "string",
         "default": "rgba(183,168,158,1)"
+      },
+      "title_font": {
+        "description": "标题与页脚字体",
+        "type": "file",
+        "default": [],
+        "file_types": [
+          "ttf",
+          "otf",
+          "woff",
+          "woff2"
+        ],
+        "hint": "可选，留空使用系统默认字体；上传后用于顶部标题和底部运行时间（支持 ttf/otf/woff/woff2）"
+      },
+      "body_font": {
+        "description": "数据与信息字体",
+        "type": "file",
+        "default": [],
+        "file_types": [
+          "ttf",
+          "otf",
+          "woff",
+          "woff2"
+        ],
+        "hint": "可选，留空使用系统默认字体；上传后用于仪表盘数字和系统信息（支持 ttf/otf/woff/woff2）"
       }
     }
   },

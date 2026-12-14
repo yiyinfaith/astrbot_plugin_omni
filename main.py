@@ -1483,6 +1483,7 @@ class OmniPlugin(Star):
                 avatar_url=status.resolve_avatar_url(event),
                 plugins_count=plugins_count,
                 output_path=output_path,
+                data_dir=self.data_dir,
             )
         except Exception as exc:
             logger.error(f"[系统状态] 生成状态图片失败: {exc}")

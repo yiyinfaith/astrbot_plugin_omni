@@ -8,9 +8,9 @@ from typing import Any
 
 from astrbot.api import AstrBotConfig, logger
 
-from astrbot.api.event import AstrMessageEvent, filter
+from astrbot.api.event import AstrMessageEvent
 
-from astrbot.api.star import Context, Star
+from astrbot.api.star import Context
 
 from astrbot.api.provider import ProviderRequest
 

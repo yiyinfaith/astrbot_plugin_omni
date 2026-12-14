@@ -655,7 +655,7 @@ async def get_message_history(event: Any, count: int, *, anchored: bool = False)
             return []
 
         previous_size = 0
-        search_plan = (0, *HISTORY_SEARCH_COUNTS) if (anchored and reply_msg_id.isdigit()) else HISTORY_SEARCH_COUNTS
+        search_plan = (0, *HISTORY_SEARCH_COUNTS) if (anchored and reply_msg_id.removeprefix("-").isdigit()) else HISTORY_SEARCH_COUNTS
         for search_count in search_plan:
             if search_count == 0:
                 # SnowLuma 每次最多返回 200 条，较早的消息只能以它为锚点往前取；多取一些以跳过非文本消息

@@ -48,13 +48,17 @@ STRANGER_RESPONSES = [
 
 
 def plain_text_without_at(event) -> str:
-    """提取消息中的纯文本（跳过 At 组件），避免昵称含括号或跨 @ 误吞正文。"""
+    """提取消息中从“赞”开始的纯文本（跳过 At 组件），避免昵称含括号或跨 @ 误吞正文。
+
+    消息链里的文字还带着唤醒前缀（如 /赞），前面的内容要去掉。
+    """
     import astrbot.api.message_components as Comp
 
     chain = event.get_messages() if hasattr(event, "get_messages") else None
     if chain:
         parts = [getattr(seg, "text", "") or "" for seg in chain if isinstance(seg, Comp.Plain)]
-        return "".join(parts).strip()
+        _, keyword, rest = "".join(parts).partition("赞")
+        return (keyword + rest).strip()
     return AT_TEXT.sub("", (getattr(event, "message_str", "") or "")).strip()
 
 

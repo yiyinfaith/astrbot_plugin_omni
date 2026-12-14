@@ -42,6 +42,7 @@ GROUP_UPCOMING_BIRTHDAY_MAX_DAYS = 366
 GROUP_UPCOMING_BIRTHDAY_MAX_MEMBERS = 120
 GROUP_UPCOMING_BIRTHDAY_TIMEOUT_SECONDS = 15.0
 _BIRTHDAY_CACHE_TTL_SECONDS = 12 * 60 * 60
+_BIRTHDAY_MISS_CACHE_TTL_SECONDS = 10 * 60  # 没查到可能只是协议端临时失败，缓存时间要短
 _BIRTHDAY_CACHE_MAX_ENTRIES = 2000
 _BIRTHDAY_CACHE: dict[tuple[str, str], tuple[float, dict[str, str] | None]] = {}
 QQ_ID_EXACT_PATTERN = re.compile(r"^(?:@|qq\s*[:：]?\s*)?(\d{5,12})$", re.IGNORECASE)
@@ -647,8 +648,10 @@ async def fetch_member_birthday(
     cache_key = (str(context.self_id or ""), str(user_id))
     now = time.monotonic()
     cached = _BIRTHDAY_CACHE.get(cache_key)
-    if cached is not None and now - cached[0] < _BIRTHDAY_CACHE_TTL_SECONDS:
-        return cached[1]
+    if cached is not None:
+        ttl = _BIRTHDAY_CACHE_TTL_SECONDS if cached[1] else _BIRTHDAY_MISS_CACHE_TTL_SECONDS
+        if now - cached[0] < ttl:
+            return cached[1]
     birthday = await fetch_user_birthday(
         context.event,
         user_id=user_id,

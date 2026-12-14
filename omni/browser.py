@@ -12,6 +12,8 @@ from astrbot.api import logger
 
 _REDIRECT_STATUSES = {301, 302, 303, 307, 308}
 _MAX_REDIRECTS = 5
+# 代理软件的 fake-ip 模式会把所有公网域名解析到这个保留网段，内网服务不会使用它
+_FAKE_IP_NETWORK = ipaddress.ip_network("198.18.0.0/15")
 
 
 def _is_global_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
@@ -82,6 +84,8 @@ async def is_public_host_resolved(url: str, timeout: float = 5.0) -> bool:
             resolved = ipaddress.ip_address(addr.split("%", 1)[0])
         except ValueError:
             return False
+        if resolved.version == 4 and resolved in _FAKE_IP_NETWORK:
+            continue
         if not _is_global_ip(resolved):
             return False
     return True

@@ -83,7 +83,13 @@ def _safe_pow(left, right):
     if abs(right) > 1000:
         raise ValueError("指数太大")
     if _pow_digits(left, right) > MAX_DIGITS:
-        raise ValueError("结果太大")
+        if isinstance(left, Fraction) and left.denominator == 1:
+            raise ValueError("结果太大")
+        # 1.0001**1000 这类小数的精确分数很长但结果不大，改用浮点数计算
+        try:
+            return operator.pow(float(left), float(right))
+        except OverflowError:
+            raise ValueError("结果太大") from None
     if isinstance(right, Fraction) and right.denominator != 1:
         left, right = float(left), float(right)
     return _check_value(operator.pow(left, right))
@@ -133,7 +139,10 @@ def _eval(node):
             if abs(ndigits) > 100:
                 raise ValueError("round 小数位数超出范围")
             if isinstance(args[0], Fraction):
-                return _check_value(Fraction(round(args[0], ndigits)))
+                # 按四舍五入处理，Python 的 round 是“四舍六入五成双”
+                scaled = abs(args[0]) * Fraction(10) ** ndigits + Fraction(1, 2)
+                value = Fraction(scaled.numerator // scaled.denominator) / Fraction(10) ** ndigits
+                return _check_value(-value if args[0] < 0 else value)
             return _check_value(Fraction(str(round(float(args[0]), ndigits))))
         return _check_value(_FUNCS[fn](*[float(a) for a in args]))
     raise ValueError("只支持数字、+ - * / // % **、括号、比较和常用数学函数")

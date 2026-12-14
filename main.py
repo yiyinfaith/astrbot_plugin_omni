@@ -104,7 +104,6 @@ class OmniPlugin(Star):
         llm_tools_config = self._cfg("llm_tools")
         self._llm_executor = LLMExecutorCore(context, llm_tools_config)
         self._command_query = CommandQueryCore(context, llm_tools_config)
-        context_config = self._cfg("context_optimization")
         self._group_identity_tools = GroupIdentityToolsModule(context=context, logger=logger)
         self._cache_cleanup = AutoCacheCleanupModule(
             logger=logger,

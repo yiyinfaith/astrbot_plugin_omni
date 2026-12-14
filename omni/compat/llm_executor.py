@@ -16,11 +16,11 @@ from mcp.types import CallToolResult, ImageContent, TextContent
 
 from astrbot.api import AstrBotConfig, logger
 
-from astrbot.api.event import AstrMessageEvent, MessageEventResult, filter
+from astrbot.api.event import AstrMessageEvent, MessageEventResult
 
 from astrbot.api.star import Context, Star
 
-from astrbot.api.message_components import At, Image, Node, Nodes, Plain, Reply
+from astrbot.api.message_components import At, File, Image, Node, Nodes, Plain, Record, Reply, Video
 
 from astrbot.core.pipeline.context_utils import call_handler
 
@@ -43,7 +43,7 @@ QQ_OFFICIAL_PLATFORMS = frozenset({'qq_official', 'qq_official_webhook'})
 QQ_OFFICIAL_TEXT_LIMIT = 3900
 _UNSET = object()
 _AT_PLACEHOLDER_RE = re.compile(r'(?<!\S)@(\d+)(?!\S)')
-_STOP_ATTRS = ('_is_stopped', '_force_stopped', '_has_send_oper', 'should_call_llm')
+_STOP_ATTRS = ('_force_stopped', '_has_send_oper', 'call_llm')
 
 class BotIdentityEventWrapper:
     """
@@ -1061,7 +1061,7 @@ class LLMExecutorCore:
         if not command:
             return json.dumps({'success': False, 'error': '缺少必需参数: command'}, ensure_ascii=False)
         if reply_image_url and not (reply_image_url.startswith(('http://', 'https://')) and is_public_url(reply_image_url)):
-            return json.dumps({'success': False, 'error': 'reply_image_url 必须是公网 http(s) 图片链接'}, ensure_ascii=False)
+            return json.dumps({'success': False, 'error': 'reply_image_url 必须是公网 http(s) 图片链接；用户本条消息里或引用的图片会自动带给指令，不要填写此参数'}, ensure_ascii=False)
         # 每次按当前注册表重建，冷启动时后加载的插件、热重载、WebUI 里禁用的指令才能跟上
         self._build_handler_cache()
         handler_info, reason = self._select_handler_info(command, event, as_bot=as_bot)
@@ -1106,6 +1106,12 @@ class LLMExecutorCore:
             else:
                 base_event.message_str = f'/{actual_command}' + (f' {args}' if args else '')
             components = self._build_message_components(actual_command, args, at_qq_list, reply_image_url)
+            if not at_qq_list and not reply_image_url:
+                # 用户随消息发来或引用的图片、文件要留给指令使用，如“帮我扫一下这个二维码”
+                original = event_state['message_obj_message'] or []
+                components = [c for c in original if isinstance(c, Reply)] + components + [
+                    c for c in original if isinstance(c, (Image, File, Record, Video))
+                ]
             if hasattr(base_event, 'message_obj') and base_event.message_obj is not None:
                 if hasattr(base_event.message_obj, 'message'):
                     base_event.message_obj.message = components

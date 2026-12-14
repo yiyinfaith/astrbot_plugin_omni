@@ -23,13 +23,13 @@
 {% if title_font %}
 @font-face {
     font-family: "OmniStatusTitle";
-    src: url("{{ title_font.uri }}") format("{{ title_font.format }}");
+    src: url("{{ font_url_prefix }}title_font") format("{{ title_font.format }}");
 }
 {% endif %}
 {% if body_font %}
 @font-face {
     font-family: "OmniStatusBody";
-    src: url("{{ body_font.uri }}") format("{{ body_font.format }}");
+    src: url("{{ font_url_prefix }}body_font") format("{{ body_font.format }}");
 }
 {% endif %}
 * {

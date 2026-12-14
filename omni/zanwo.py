@@ -47,14 +47,27 @@ STRANGER_RESPONSES = [
 ]
 
 
+def plain_text_without_at(event) -> str:
+    """提取消息中的纯文本（跳过 At 组件），避免昵称含括号或跨 @ 误吞正文。"""
+    import astrbot.api.message_components as Comp
+
+    chain = event.get_messages() if hasattr(event, "get_messages") else None
+    if chain:
+        parts = [getattr(seg, "text", "") or "" for seg in chain if isinstance(seg, Comp.Plain)]
+        return "".join(parts).strip()
+    return AT_TEXT.sub("", (getattr(event, "message_str", "") or "")).strip()
+
+
 async def like_users(client, ids: list[str]) -> str:
     """给每个用户最多点 50 个赞（每次 10 个，共 5 次），返回回复文本。"""
+    unique_ids = list(dict.fromkeys(str(uid) for uid in ids if str(uid).isdigit()))
     replies = []
-    for uid in ids:
+    for uid in unique_ids:
         total, error_reply, username = 0, "", "未知用户"
         try:
             info = await client.get_stranger_info(user_id=int(uid))
-            username = (info or {}).get("nickname", username)
+            if isinstance(info, dict) and info.get("nickname"):
+                username = str(info["nickname"])
         except Exception:
             pass
         for _ in range(5):

@@ -33,14 +33,18 @@ async def _results(url: str, params: dict) -> list | None:
     except ValueError:
         return None
     results = data.get("results") if isinstance(data, dict) else None
-    return results or None
+    return results if isinstance(results, list) and results else None
 
 
 async def current(api_key: str, city: str) -> dict | None:
-    results = await _results(NOW_URL, {"key": api_key, "location": city, "language": "zh-Hans", "unit": "c"})
-    if not results:
+    if not api_key:
         return None
-    now = results[0].get("now", {})
+    results = await _results(NOW_URL, {"key": api_key, "location": city, "language": "zh-Hans", "unit": "c"})
+    if not results or not isinstance(results[0], dict):
+        return None
+    now = results[0].get("now")
+    if not isinstance(now, dict):
+        return None
     temp = now.get("temperature", "0")
     return {
         "city": city,
@@ -54,10 +58,14 @@ async def current(api_key: str, city: str) -> dict | None:
 
 
 async def forecast(api_key: str, city: str) -> list[dict] | None:
+    if not api_key:
+        return None
     results = await _results(DAILY_URL, {
         "key": api_key, "location": city, "language": "zh-Hans", "unit": "c", "start": 0, "days": 3,
     })
-    daily = results[0].get("daily", []) if results else []
+    first = results[0] if results and isinstance(results[0], dict) else {}
+    raw_daily = first.get("daily")
+    daily = [d for d in raw_daily if isinstance(d, dict)] if isinstance(raw_daily, list) else []
     if not daily:
         return None
     keys = ("text_day", "text_night", "high", "low", "humidity", "wind_speed")
@@ -69,14 +77,20 @@ async def forecast(api_key: str, city: str) -> list[dict] | None:
 
 
 async def suggestions(api_key: str, city: str) -> list[dict] | None:
+    if not api_key:
+        return None
     results = await _results(SUGGESTION_URL, {"key": api_key, "location": city, "language": "zh-Hans", "days": 1})
-    suggestion = results[0].get("suggestion", {}) if results else {}
+    first = results[0] if results and isinstance(results[0], dict) else {}
+    suggestion = first.get("suggestion")
     if isinstance(suggestion, list):
         suggestion = suggestion[0] if suggestion else {}
-    if not suggestion:
+    if not isinstance(suggestion, dict) or not suggestion:
         return None
     return [
-        {"name": name, "brief": (suggestion.get(key) or {}).get("brief", "无")}
+        {
+            "name": name,
+            "brief": (suggestion.get(key) if isinstance(suggestion.get(key), dict) else {}).get("brief", "无"),
+        }
         for key, name in SUGGESTION_NAMES.items()
     ]
 
@@ -210,13 +224,14 @@ FORECAST_TEMPLATE = """
       margin: 0;
       padding: 0;
       width: 1280px;
-      height: 720px;
+      min-height: 720px;
       background-color: #fff;
     }
     .forecast-container {
       width: 100%;
-      height: 100%;
-      padding: 8px;
+      min-height: 720px;
+      padding: 20px;
+      box-sizing: border-box;
       display: flex;
       flex-direction: column;
       justify-content: center;
@@ -224,9 +239,18 @@ FORECAST_TEMPLATE = """
       background-color: #fff;
       color: #333;
       font-family: sans-serif;
-      font-size: 30px;
+      font-size: 28px;
       border: 1px solid #ddd;
       border-radius: 8px;
+    }
+    .suggestions-box {
+      margin-top: 12px;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 12px 24px;
+      font-size: 22px;
+      color: #555;
     }
     .forecast-container h2 {
       margin-top: 0;
@@ -271,6 +295,14 @@ FORECAST_TEMPLATE = """
       <div><strong>湿度:</strong> {{ day.humidity }}%  <strong>风速:</strong> {{ day.wind_speed }} km/h</div>
     </div>
     {% endfor %}
+
+    {% if suggestions %}
+    <div class="suggestions-box">
+      {% for item in suggestions %}
+      <span><strong>{{ item.name }}:</strong> {{ item.brief }}</span>
+      {% endfor %}
+    </div>
+    {% endif %}
 
     <div class="source-info">
       数据来源: 心知天气（Seniverse） 免费API

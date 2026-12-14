@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import re
 import uuid
@@ -120,29 +121,83 @@ class MathPlotterCore:
         kwargs = dict(dpi=dpi, facecolor="white")
         if tight:
             kwargs["bbox_inches"] = "tight"
-        fig.savefig(filepath, **kwargs)
-        plt.close(fig)
+        try:
+            fig.savefig(filepath, **kwargs)
+        finally:
+            plt.close(fig)
         return filepath
+
+    @staticmethod
+    def _eval_real_array(values, shape: tuple[int, ...]) -> np.ndarray:
+        """将 lambdify 结果安全转为与 shape 匹配的实数数组，非有限值与虚部非零复数设为 NaN。"""
+        arr = np.asarray(values)
+        if np.iscomplexobj(arr):
+            imag_bad = np.abs(arr.imag) > 1e-9
+            arr = arr.real.astype(float, copy=True)
+            if arr.ndim == 0:
+                if bool(imag_bad):
+                    arr = np.array(np.nan, dtype=float)
+            else:
+                arr[imag_bad] = np.nan
+        else:
+            arr = np.asarray(arr, dtype=float)
+        if arr.ndim == 0:
+            arr = np.full(shape, float(arr), dtype=float)
+        elif arr.shape != shape:
+            arr = np.broadcast_to(arr, shape).astype(float, copy=True)
+        else:
+            arr = arr.copy()
+        arr[~np.isfinite(arr)] = np.nan
+        return arr
+
+    @staticmethod
+    def _safe_math_label(expr, prefix: str = "", suffix: str = "") -> str:
+        """生成 matplotlib 可安全渲染的公式标签；含 mathtext 不支持的 LaTeX 环境时降级为纯文本。"""
+        tex = latex(expr)
+        if r"\begin" in tex or r"\text" in tex:
+            plain = f"{prefix}{expr}{suffix}".replace("$", r"\$")
+            return plain
+        return f"${prefix}{tex}{suffix}$"
+
+    @staticmethod
+    def _safe_text(text: str) -> str:
+        """清洗用户标题中的未配对 $，避免 matplotlib mathtext 解析异常。"""
+        if not text:
+            return text
+        cleaned = MathPlotterCore._sanitize_math_text(text)
+        if cleaned.count("$") % 2 != 0:
+            cleaned = cleaned.replace("$", r"\$")
+        return cleaned
 
     @staticmethod
     def _safe_numpy(func, x_vals):
         try:
-            y_vals = func(x_vals)
-            if isinstance(y_vals, (int, float, complex)):
-                y_vals = np.full_like(x_vals, y_vals, dtype=float)
-            y_vals = np.array(y_vals, dtype=float)
+            y_vals = MathPlotterCore._eval_real_array(func(x_vals), x_vals.shape)
             mask = np.isfinite(y_vals)
             return x_vals[mask], y_vals[mask]
         except Exception:
             return np.array([]), np.array([])
 
-    def _parse_range(self, range_str: str):
+    @staticmethod
+    def _try_parse_range(range_str: str) -> tuple[float, float] | None:
         try:
-            parts = range_str.split(",")
-            return float(parts[0].strip()), float(parts[1].strip())
+            parts = str(range_str).split(",")
+            if len(parts) != 2:
+                return None
+            lo, hi = float(parts[0].strip()), float(parts[1].strip())
+            if not (math.isfinite(lo) and math.isfinite(hi)) or lo >= hi:
+                return None
+            return lo, hi
         except Exception:
-            default = self._get_config("default_x_range", "-10,10")
-            return self._parse_range(default)
+            return None
+
+    def _parse_range(self, range_str: str):
+        parsed = self._try_parse_range(range_str)
+        if parsed is not None:
+            return parsed
+        default = self._get_config("default_x_range", "-10,10")
+        parsed_default = self._try_parse_range(default)
+        return parsed_default if parsed_default is not None else (-10.0, 10.0)
 
     # ── 公共发送逻辑 ──
     async def _send_result(self, event, description: str, filepath: str):
@@ -185,7 +240,10 @@ class MathPlotterCore:
         parts = s.split(",")
         if len(parts) != 2:
             raise ValueError(f"无法解析坐标: {s}")
-        return float(parts[0].strip()), float(parts[1].strip())
+        x_val, y_val = float(parts[0].strip()), float(parts[1].strip())
+        if not (math.isfinite(x_val) and math.isfinite(y_val)):
+            raise ValueError(f"坐标必须是有限数字: {s}")
+        return x_val, y_val
 
     @staticmethod
     def _parse_point_3d(s: str):
@@ -194,7 +252,14 @@ class MathPlotterCore:
         parts = s.split(",")
         if len(parts) != 3:
             raise ValueError(f"无法解析三维坐标: {s}")
-        return float(parts[0].strip()), float(parts[1].strip()), float(parts[2].strip())
+        x_val, y_val, z_val = float(parts[0].strip()), float(parts[1].strip()), float(parts[2].strip())
+        if not (math.isfinite(x_val) and math.isfinite(y_val) and math.isfinite(z_val)):
+            raise ValueError(f"三维坐标必须是有限数字: {s}")
+        return x_val, y_val, z_val
+
+    @staticmethod
+    def _is_hex_color(value: str) -> bool:
+        return bool(re.match(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$", value))
 
     @staticmethod
     def _parse_vector_def(def_str: str):
@@ -228,22 +293,22 @@ class MathPlotterCore:
             for ext in extras:
                 if ext.lower() in _named:
                     color = _named[ext.lower()]
-                elif ext.startswith("#") or ext in (
+                elif MathPlotterCore._is_hex_color(ext) or ext.lower() in (
                     "red", "blue", "green", "orange", "purple", "gray", "black",
                     "cyan", "magenta", "yellow", "brown", "pink", "lime",
                 ):
-                    color = ext
+                    color = ext.lower() if not ext.startswith("#") else ext
                 else:
                     label = ext  # 非颜色的视为标签
         # 解析坐标
         if "->" in s:
-            start_str, end_str = s.split("->")
+            start_str, end_str = s.split("->", 1)
         else:
             start_str, end_str = "0,0", s
         start = MathPlotterCore._parse_point(start_str)
         end = MathPlotterCore._parse_point(end_str)
         return {"start": start, "end": end, "color": color,
-                "label": MathPlotterCore._sanitize_math_text(label)}
+                "label": MathPlotterCore._safe_text(label)}
 
     @staticmethod
     def _parse_vector_def_3d(def_str: str):
@@ -262,25 +327,26 @@ class MathPlotterCore:
                 "橙": "#FF9800", "orange": "#FF9800",
                 "紫": "#9C27B0", "purple": "#9C27B0",
                 "灰": "#9E9E9E", "gray": "#9E9E9E",
+                "黑": "#000000", "black": "#000000",
             }
             for ext in extras:
                 if ext.lower() in _named:
                     color = _named[ext.lower()]
-                elif ext.startswith("#") or ext in (
+                elif MathPlotterCore._is_hex_color(ext) or ext.lower() in (
                     "red", "blue", "green", "orange", "purple", "gray", "black",
-                    "cyan", "magenta", "yellow",
+                    "cyan", "magenta", "yellow", "brown", "pink", "lime",
                 ):
-                    color = ext
+                    color = ext.lower() if not ext.startswith("#") else ext
                 else:
                     label = ext
         if "->" in s:
-            start_str, end_str = s.split("->")
+            start_str, end_str = s.split("->", 1)
         else:
             start_str, end_str = "0,0,0", s
         start = MathPlotterCore._parse_point_3d(start_str)
         end = MathPlotterCore._parse_point_3d(end_str)
         return {"start": start, "end": end, "color": color,
-                "label": MathPlotterCore._sanitize_math_text(label)}
+                "label": MathPlotterCore._safe_text(label)}
 
     def _draw_2d_arrow(self, ax, start, end, color: str, lw: float,
                         label: str = "", label_offset=(0, 0)):
@@ -324,52 +390,47 @@ class MathPlotterCore:
 
     def _render_3d_vectors(self, vector_list: list, title: str, dpi: int,
                                    xlabel: str = "x", ylabel: str = "y", zlabel: str = "z") -> str:
-        """用 plotly 渲染三维向量图。每个向量用线段 + 末端锥体箭头表示。
-
-        Args:
-            vector_list: list of dict，每个含 start, end, color, label
-            title: 图表标题
-            dpi: 分辨率
-            xlabel, ylabel, zlabel: 轴标签
-        Returns: 文件路径
-        """
+        """渲染三维向量图。每个向量用线段 + 末端箭头表示。"""
         fig = plt.figure(figsize=(12, 9), dpi=dpi, facecolor="white")
-        ax = fig.add_subplot(111, projection="3d")
-        ax.computed_zorder = False
+        try:
+            ax = fig.add_subplot(111, projection="3d")
+            ax.computed_zorder = False
 
-        all_pts = []
-        for v in vector_list:
-            sx, sy, sz = v["start"]
-            ex, ey, ez = v["end"]
-            dx, dy, dz = ex - sx, ey - sy, ez - sz
-            all_pts.extend([sx, ex, sy, ey, sz, ez])
-            # quiver 画箭头（从起点指向终点）
-            ax.quiver(sx, sy, sz, dx, dy, dz, color=v["color"],
-                      arrow_length_ratio=0.15, linewidth=2,
-                      label=v.get("label") or None)
-            # 终点标记球
-            ax.scatter([ex], [ey], [ez], color=v["color"], s=20, alpha=0.8)
+            xs, ys, zs = [], [], []
+            for v in vector_list:
+                sx, sy, sz = v["start"]
+                ex, ey, ez = v["end"]
+                dx, dy, dz = ex - sx, ey - sy, ez - sz
+                xs.extend([sx, ex])
+                ys.extend([sy, ey])
+                zs.extend([sz, ez])
+                # quiver 画箭头（从起点指向终点）
+                ax.quiver(sx, sy, sz, dx, dy, dz, color=v["color"],
+                          arrow_length_ratio=0.15, linewidth=2,
+                          label=v.get("label") or None)
+                # 终点标记球
+                ax.scatter([ex], [ey], [ez], color=v["color"], s=20, alpha=0.8)
 
-        # 自动确定坐标轴范围
-        if all_pts:
-            xs, ys, zs = all_pts[::3], all_pts[1::3], all_pts[2::3]
-            rng = max(max(xs)-min(xs), max(ys)-min(ys), max(zs)-min(zs), 4) * 0.2 + 1
-            ax.set_xlim(min(xs)-rng, max(xs)+rng)
-            ax.set_ylim(min(ys)-rng, max(ys)+rng)
-            ax.set_zlim(min(zs)-rng, max(zs)+rng)
+            # 自动确定坐标轴范围
+            if xs:
+                rng = max(max(xs) - min(xs), max(ys) - min(ys), max(zs) - min(zs), 4) * 0.2 + 1
+                ax.set_xlim(min(xs) - rng, max(xs) + rng)
+                ax.set_ylim(min(ys) - rng, max(ys) + rng)
+                ax.set_zlim(min(zs) - rng, max(zs) + rng)
 
-        ax.set_xlabel(xlabel, fontsize=10)
-        ax.set_ylabel(ylabel, fontsize=10)
-        ax.set_zlabel(zlabel, fontsize=10)
-        ax.set_title(title, fontsize=14)
-        if any(v.get("label") for v in vector_list):
-            ax.legend(fontsize=9)
+            ax.set_xlabel(self._safe_text(xlabel), fontsize=10)
+            ax.set_ylabel(self._safe_text(ylabel), fontsize=10)
+            ax.set_zlabel(self._safe_text(zlabel), fontsize=10)
+            ax.set_title(self._safe_text(title), fontsize=14)
+            if any(v.get("label") for v in vector_list):
+                ax.legend(fontsize=9)
 
-        filename = f"plot_{uuid.uuid4().hex[:8]}.png"
-        filepath = os.path.join(self.plots_dir, filename)
-        fig.savefig(filepath, dpi=dpi, facecolor="white", bbox_inches="tight")
-        plt.close(fig)
-        return filepath
+            filename = f"plot_{uuid.uuid4().hex[:8]}.png"
+            filepath = os.path.join(self.plots_dir, filename)
+            fig.savefig(filepath, dpi=dpi, facecolor="white", bbox_inches="tight")
+            return filepath
+        finally:
+            plt.close(fig)
 
     # ═══════════════════════════════════════════════════
     #  LLM 工具 #1：一元函数 y = f(x)
@@ -405,18 +466,20 @@ class MathPlotterCore:
                 return f"❌ 无法计算表达式「{expression}」的函数值，请检查定义域。"
 
             lw = self._get_config("line_width", 2.0)
+            label_text = self._safe_math_label(expr, prefix="y = ")
             fig, ax = self._make_figure()
-            ax.plot(x_vals, y_vals, linewidth=lw, color="#2196F3", label=f"$y = {latex(expr)}$")
-            self._style_axes(ax)
-            if xlabel: ax.set_xlabel(xlabel)
-            if ylabel: ax.set_ylabel(ylabel)
-            ax.legend(fontsize=11)
-            if title:
-                ax.set_title(title, fontsize=14)
-            else:
-                ax.set_title(f"$y = {latex(expr)}$", fontsize=14)
-
-            filepath = self._save_and_close(fig)
+            try:
+                ax.plot(x_vals, y_vals, linewidth=lw, color="#2196F3", label=label_text)
+                self._style_axes(ax)
+                if xlabel:
+                    ax.set_xlabel(self._safe_text(xlabel))
+                if ylabel:
+                    ax.set_ylabel(self._safe_text(ylabel))
+                ax.legend(fontsize=11)
+                ax.set_title(self._safe_text(title) if title else label_text, fontsize=14)
+                filepath = self._save_and_close(fig)
+            finally:
+                plt.close(fig)
             description = f"📈 已绘制函数 $y = {latex(expr)}$ 的图像，x 范围 [{x_min}, {x_max}]。"
             await self._send_result(event, description, filepath)
             return description
@@ -458,26 +521,38 @@ class MathPlotterCore:
 
             colors = ["#2196F3", "#F44336", "#4CAF50", "#FF9800", "#9C27B0", "#00BCD4"]
             lw = self._get_config("line_width", 2.0)
-            fig, ax = self._make_figure()
             x_vals = np.linspace(x_min, x_max, 2000)
 
-            for i, raw_expr in enumerate(expr_list):
+            parsed_exprs = []
+            series = []
+            for raw_expr in expr_list:
                 processed = self._preprocess_expr(raw_expr)
                 expr = self._parse_expr(processed)
+                parsed_exprs.append(expr)
                 f = self._expr_to_func(expr)
                 xs, ys = self._safe_numpy(f, x_vals)
                 if len(xs) > 0:
+                    series.append((expr, xs, ys))
+
+            if not series:
+                return "❌ 所有表达式在指定范围内均无有效值，请检查定义域。"
+
+            fig, ax = self._make_figure()
+            try:
+                for i, (expr, xs, ys) in enumerate(series):
                     ax.plot(xs, ys, linewidth=lw, color=colors[i % len(colors)],
-                            label=f"$y = {latex(expr)}$")
-
-            self._style_axes(ax)
-            if xlabel: ax.set_xlabel(xlabel)
-            if ylabel: ax.set_ylabel(ylabel)
-            ax.legend(fontsize=11)
-            ax.set_title(title, fontsize=14)
-
-            filepath = self._save_and_close(fig)
-            expr_tex = ", ".join([f"$y={latex(self._parse_expr(self._preprocess_expr(e.strip())))}$" for e in expr_list])
+                            label=self._safe_math_label(expr, prefix="y = "))
+                self._style_axes(ax)
+                if xlabel:
+                    ax.set_xlabel(self._safe_text(xlabel))
+                if ylabel:
+                    ax.set_ylabel(self._safe_text(ylabel))
+                ax.legend(fontsize=11)
+                ax.set_title(self._safe_text(title), fontsize=14)
+                filepath = self._save_and_close(fig)
+            finally:
+                plt.close(fig)
+            expr_tex = ", ".join([f"$y={latex(expr)}$" for expr in parsed_exprs])
             description = f"📈 已绘制函数对比图像：{expr_tex}，x 范围 [{x_min}, {x_max}]。"
             await self._send_result(event, description, filepath)
             return description
@@ -533,19 +608,35 @@ class MathPlotterCore:
             xs = np.linspace(x_min, x_max, 400)
             ys = np.linspace(y_min, y_max, 400)
             X, Y = np.meshgrid(xs, ys)
-            Z = f(X, Y)
+            try:
+                Z = self._eval_real_array(f(X, Y), X.shape)
+            except Exception:
+                return f"❌ 无法计算方程「{equation}」的值，请检查定义域。"
+
+            if np.all(np.isnan(Z)):
+                return f"❌ 隐式方程「{equation}」在指定范围内无有效值。"
+            z_min, z_max = float(np.nanmin(Z)), float(np.nanmax(Z))
+            if z_min > 0 or z_max < 0:
+                return f"❌ 隐式方程「{equation} = 0」在范围 x[{x_min}, {x_max}]、y[{y_min}, {y_max}] 内没有解曲线。"
 
             lw = self._get_config("line_width", 2.0)
             fig, ax = self._make_figure()
-            ax.contour(X, Y, Z, levels=[0], colors="#2196F3", linewidths=lw)
-            ax.contour(X, Y, Z, levels=10, colors="gray", linewidths=0.3, alpha=0.5)
-            self._style_axes(ax)
-            if title:
-                ax.set_title(title, fontsize=14)
-            else:
-                ax.set_title(f"${latex(expr)} = 0$", fontsize=14)
-
-            filepath = self._save_and_close(fig)
+            try:
+                ax.contour(X, Y, Z, levels=[0], colors="#2196F3", linewidths=lw)
+                if z_max > z_min:
+                    ax.contour(X, Y, Z, levels=10, colors="gray", linewidths=0.3, alpha=0.5)
+                self._style_axes(ax)
+                if xlabel:
+                    ax.set_xlabel(self._safe_text(xlabel))
+                if ylabel:
+                    ax.set_ylabel(self._safe_text(ylabel))
+                ax.set_title(
+                    self._safe_text(title) if title else self._safe_math_label(expr, suffix=" = 0"),
+                    fontsize=14,
+                )
+                filepath = self._save_and_close(fig)
+            finally:
+                plt.close(fig)
             description = f"📈 已绘制隐式方程 ${latex(expr)} = 0$ 的图像，x 范围 [{x_min}, {x_max}]，y 范围 [{y_min}, {y_max}]。"
             await self._send_result(event, description, filepath)
             return description
@@ -569,31 +660,38 @@ class MathPlotterCore:
     ) -> str:
         """用 matplotlib 原生 3D 渲染曲面，无需 Chrome/WebGL，Docker 可用。"""
         fig = plt.figure(figsize=(12, 9), dpi=dpi, facecolor="white")
-        ax = fig.add_subplot(111, projection="3d")
-        ax.computed_zorder = False
+        try:
+            ax = fig.add_subplot(111, projection="3d")
+            ax.computed_zorder = False
 
-        # 渲染曲面
-        surf = ax.plot_surface(
-            X, Y, Z, cmap=cmap_name, alpha=float(self._get_config("plot_3d_alpha", 0.88)),
-            linewidth=0, antialiased=True,
-        )
-        # 底面投影等高线
-        if self._get_config("plot_3d_contour_offset", True):
-            ax.contour(X, Y, Z, zdir="z", offset=np.nanmin(Z), levels=10,
-                       colors="gray", linewidths=0.3, alpha=0.4)
-        fig.colorbar(surf, ax=ax, shrink=0.5, aspect=12, label=zlabel)
+            # 渲染曲面
+            surf = ax.plot_surface(
+                X, Y, Z, cmap=cmap_name, alpha=float(self._get_config("plot_3d_alpha", 0.88)),
+                linewidth=0, antialiased=True,
+            )
+            # 底面投影等高线（常数曲面等场景允许静默跳过）
+            if self._get_config("plot_3d_contour_offset", True):
+                try:
+                    z_min, z_max = float(np.nanmin(Z)), float(np.nanmax(Z))
+                    if math.isfinite(z_min) and math.isfinite(z_max) and z_max > z_min:
+                        ax.contour(X, Y, Z, zdir="z", offset=z_min, levels=10,
+                                   colors="gray", linewidths=0.3, alpha=0.4)
+                except Exception:
+                    pass
+            fig.colorbar(surf, ax=ax, shrink=0.5, aspect=12, label=self._safe_text(zlabel))
 
-        ax.set_xlabel(xlabel, fontsize=10)
-        ax.set_ylabel(ylabel, fontsize=10)
-        ax.set_zlabel(zlabel, fontsize=10)
-        ax.set_title(title, fontsize=14)
-        ax.view_init(elev=elev, azim=azim)
+            ax.set_xlabel(self._safe_text(xlabel), fontsize=10)
+            ax.set_ylabel(self._safe_text(ylabel), fontsize=10)
+            ax.set_zlabel(self._safe_text(zlabel), fontsize=10)
+            ax.set_title(self._safe_text(title), fontsize=14)
+            ax.view_init(elev=elev, azim=azim)
 
-        filename = f"plot_{uuid.uuid4().hex[:8]}.png"
-        filepath = os.path.join(self.plots_dir, filename)
-        fig.savefig(filepath, dpi=dpi, facecolor="white", bbox_inches="tight")
-        plt.close(fig)
-        return filepath
+            filename = f"plot_{uuid.uuid4().hex[:8]}.png"
+            filepath = os.path.join(self.plots_dir, filename)
+            fig.savefig(filepath, dpi=dpi, facecolor="white", bbox_inches="tight")
+            return filepath
+        finally:
+            plt.close(fig)
 
     async def tool_plot_3d_function(
         self, event: AstrMessageEvent,
@@ -632,11 +730,7 @@ class MathPlotterCore:
             X, Y = np.meshgrid(xs, ys)
 
             try:
-                Z = f(X, Y)
-                if isinstance(Z, (int, float, complex)):
-                    Z = np.full_like(X, Z, dtype=float)
-                Z = np.array(Z, dtype=float)
-                Z[~np.isfinite(Z)] = np.nan
+                Z = self._eval_real_array(f(X, Y), X.shape)
             except Exception:
                 return f"❌ 无法计算表达式「{expression}」的函数值，请检查定义域。"
 
@@ -647,8 +741,7 @@ class MathPlotterCore:
             dpi = self._get_config("plot_dpi", 120)
             cmap = self._get_config("plot_3d_cmap", "viridis")
 
-            # ── Plotly 真 3D 渲染 ──
-            plot_title = title if title else f"$z = {latex_expr}$"
+            plot_title = title if title else self._safe_math_label(expr, prefix="z = ")
             filepath = self._render_3d_surface(
                 X, Y, Z,
                 cmap_name=cmap,
@@ -702,9 +795,7 @@ class MathPlotterCore:
 
             theta_vals = np.linspace(t_min, t_max, 2000)
             try:
-                r_vals = f(theta_vals)
-                r_vals = np.array(r_vals, dtype=float)
-                r_vals[~np.isfinite(r_vals)] = np.nan
+                r_vals = self._eval_real_array(f(theta_vals), theta_vals.shape)
             except Exception:
                 return f"❌ 无法计算表达式「{expression}」的函数值，请检查定义域。"
 
@@ -715,18 +806,19 @@ class MathPlotterCore:
 
             dpi = self._get_config("plot_dpi", 120)
             lw = self._get_config("line_width", 2.0)
+            label_text = self._safe_math_label(expr, prefix="r = ")
             fig = plt.figure(figsize=(10, 10), dpi=dpi)
-            ax = fig.add_subplot(111, projection="polar")
-            ax.plot(theta_vals, r_vals, linewidth=lw, color="#E91E63", label=f"$r = {latex(expr)}$")
-            ax.legend(fontsize=11, loc="upper right")
-            ax.grid(True, alpha=0.3, linestyle="--")
-            if xlabel: ax.set_xlabel(xlabel)
-            if title:
-                ax.set_title(title, fontsize=14, pad=15)
-            else:
-                ax.set_title(f"$r = {latex(expr)}$", fontsize=14, pad=15)
-
-            filepath = self._save_and_close(fig, tight=False)
+            try:
+                ax = fig.add_subplot(111, projection="polar")
+                ax.plot(theta_vals, r_vals, linewidth=lw, color="#E91E63", label=label_text)
+                ax.legend(fontsize=11, loc="upper right")
+                ax.grid(True, alpha=0.3, linestyle="--")
+                if xlabel:
+                    ax.set_xlabel(self._safe_text(xlabel))
+                ax.set_title(self._safe_text(title) if title else label_text, fontsize=14, pad=15)
+                filepath = self._save_and_close(fig, tight=False)
+            finally:
+                plt.close(fig)
             description = f"📈 已绘制极坐标 $r = {latex(expr)}$ 的图像，θ 范围 [{t_min:.2f}, {t_max:.2f}]。"
             await self._send_result(event, description, filepath)
             return description
@@ -771,8 +863,8 @@ class MathPlotterCore:
 
             t_vals = np.linspace(t_min, t_max, 3000)
             try:
-                x_vals = np.array(fx(t_vals), dtype=float)
-                y_vals = np.array(fy(t_vals), dtype=float)
+                x_vals = self._eval_real_array(fx(t_vals), t_vals.shape)
+                y_vals = self._eval_real_array(fy(t_vals), t_vals.shape)
             except Exception:
                 return "❌ 无法计算表达式的函数值，请检查定义域。"
 
@@ -782,19 +874,26 @@ class MathPlotterCore:
                 return "❌ 参数方程在指定范围内无有效值。"
 
             lw = self._get_config("line_width", 2.0)
-            fig, ax = self._make_figure()
-            ax.plot(x_vals, y_vals, linewidth=lw, color="#9C27B0",
-                    label=f"$(x = {latex(expr_x)},\\; y = {latex(expr_y)})$")
-            self._style_axes(ax)
-            if xlabel: ax.set_xlabel(xlabel)
-            if ylabel: ax.set_ylabel(ylabel)
-            ax.legend(fontsize=11)
-            if title:
-                ax.set_title(title, fontsize=14)
+            tex_x, tex_y = latex(expr_x), latex(expr_y)
+            if r"\begin" in tex_x or r"\begin" in tex_y or r"\text" in tex_x or r"\text" in tex_y:
+                param_label = f"(x = {expr_x}, y = {expr_y})".replace("$", r"\$")
+                param_title = f"x = {expr_x}, y = {expr_y}".replace("$", r"\$")
             else:
-                ax.set_title(f"$x = {latex(expr_x)},\\; y = {latex(expr_y)}$", fontsize=14)
-
-            filepath = self._save_and_close(fig)
+                param_label = f"$(x = {tex_x},\\; y = {tex_y})$"
+                param_title = f"$x = {tex_x},\\; y = {tex_y}$"
+            fig, ax = self._make_figure()
+            try:
+                ax.plot(x_vals, y_vals, linewidth=lw, color="#9C27B0", label=param_label)
+                self._style_axes(ax)
+                if xlabel:
+                    ax.set_xlabel(self._safe_text(xlabel))
+                if ylabel:
+                    ax.set_ylabel(self._safe_text(ylabel))
+                ax.legend(fontsize=11)
+                ax.set_title(self._safe_text(title) if title else param_title, fontsize=14)
+                filepath = self._save_and_close(fig)
+            finally:
+                plt.close(fig)
             description = (f"📈 已绘制参数方程 $x = {latex(expr_x)},\\; y = {latex(expr_y)}$ 的图像，"
                            f"t 范围 [{t_min:.2f}, {t_max:.2f}]。")
             await self._send_result(event, description, filepath)
@@ -851,11 +950,12 @@ class MathPlotterCore:
             T, P = np.meshgrid(theta, phi)
 
             try:
-                R = f(T, P)
-                R = np.array(R, dtype=float)
-                R[~np.isfinite(R)] = np.nan
+                R = self._eval_real_array(f(T, P), T.shape)
             except Exception:
                 return f"❌ 无法计算表达式「{expression}」的函数值，请检查定义域。"
+
+            if np.all(np.isnan(R)):
+                return f"❌ 球坐标表达式「{expression}」在指定范围内无有效值。"
 
             # 球坐标 → 直角坐标
             X = R * np.sin(T) * np.cos(P)
@@ -869,7 +969,7 @@ class MathPlotterCore:
                 elev=self._get_config("plot_3d_elev", 25),
                 azim=self._get_config("plot_3d_azim", -60),
                 dpi=dpi,
-                title=title or f"$r = {latex(expr)}$",
+                title=title or self._safe_math_label(expr, prefix="r = "),
                 xlabel=xlabel or "x", ylabel=ylabel or "y", zlabel=zlabel or "z",
             )
 
@@ -929,40 +1029,48 @@ class MathPlotterCore:
             Xm, Ym = np.meshgrid(xs, ys)
 
             try:
-                U = fx(Xm, Ym)
-                V = fy(Xm, Ym)
-                U = np.array(U, dtype=float)
-                V = np.array(V, dtype=float)
+                U = self._eval_real_array(fx(Xm, Ym), Xm.shape)
+                V = self._eval_real_array(fy(Xm, Ym), Xm.shape)
             except Exception:
                 return "❌ 无法计算矢量场表达式，请检查定义域。"
 
             # 过滤 NaN/Inf，并归一化箭头长度以统一显示
             mask = np.isfinite(U) & np.isfinite(V)
-            U[~mask], V[~mask] = 0, 0
-            mag = np.sqrt(U**2 + V**2)
-            mag_max = np.nanmax(mag)
-            if mag_max and mag_max > 0:
+            if not np.any(mask):
+                return "❌ 矢量场在指定范围内无有效值，请检查定义域。"
+            U[~mask], V[~mask] = 0.0, 0.0
+            mag = np.hypot(U, V)
+            mag[~np.isfinite(mag)] = 0.0
+            mag_max = float(np.nanmax(mag))
+            if mag_max > 0:
                 U = U / mag_max
                 V = V / mag_max
 
-            dpi = self._get_config("plot_dpi", 120)
             fig, ax = self._make_figure()
-            ax.quiver(Xm, Ym, U, V, mag, cmap="plasma", scale=30, width=0.003,
-                      alpha=0.85, pivot="mid")
-            fig.colorbar(plt.cm.ScalarMappable(
-                norm=plt.Normalize(vmin=0, vmax=mag_max or 1),
-                cmap="plasma"), ax=ax, label="|F|")
-            self._style_axes(ax)
-            if xlabel: ax.set_xlabel(xlabel)
-            if ylabel: ax.set_ylabel(ylabel)
-            if title:
-                ax.set_title(title, fontsize=14)
-            else:
-                ax.set_title(f"$\\vec{{F}} = ({latex(expr_x)},\\, {latex(expr_y)})$", fontsize=14)
-
-            filepath = self._save_and_close(fig)
+            try:
+                ax.quiver(Xm, Ym, U, V, mag, cmap="plasma", scale=30, width=0.003,
+                          alpha=0.85, pivot="mid")
+                fig.colorbar(plt.cm.ScalarMappable(
+                    norm=plt.Normalize(vmin=0, vmax=mag_max or 1),
+                    cmap="plasma"), ax=ax, label="|F|")
+                self._style_axes(ax)
+                if xlabel:
+                    ax.set_xlabel(self._safe_text(xlabel))
+                if ylabel:
+                    ax.set_ylabel(self._safe_text(ylabel))
+                if title:
+                    ax.set_title(self._safe_text(title), fontsize=14)
+                else:
+                    tex_x, tex_y = latex(expr_x), latex(expr_y)
+                    if r"\begin" in tex_x or r"\begin" in tex_y or r"\text" in tex_x or r"\text" in tex_y:
+                        ax.set_title(f"F = ({expr_x}, {expr_y})".replace("$", r"\$"), fontsize=14)
+                    else:
+                        ax.set_title(f"$\\vec{{F}} = ({tex_x},\\, {tex_y})$", fontsize=14)
+                filepath = self._save_and_close(fig)
+            finally:
+                plt.close(fig)
             description = (f"📈 已绘制矢量场 $(F_x, F_y) = ({latex(expr_x)}, {latex(expr_y)})$ 的箭头图，"
-                           f"x/y 范围 [{x_min}, {x_max}]。")
+                           f"x 范围 [{x_min}, {x_max}]，y 范围 [{y_min}, {y_max}]。")
             await self._send_result(event, description, filepath)
             return description
         except SympifyError as e:
@@ -1016,44 +1124,50 @@ class MathPlotterCore:
             dpi = self._get_config("plot_dpi", 120)
 
             fig = plt.figure(figsize=(12, 9), dpi=dpi, facecolor="white")
-            ax = fig.add_subplot(111, projection="3d")
-            ax.computed_zorder = False
+            try:
+                ax = fig.add_subplot(111, projection="3d")
+                ax.computed_zorder = False
 
-            colors = ["#2196F3", "#F44336", "#4CAF50", "#FF9800", "#9C27B0"]
-            descriptions = []
-            y_sym = symbols("y")
+                colors = ["#2196F3", "#F44336", "#4CAF50", "#FF9800", "#9C27B0"]
+                descriptions = []
+                y_sym = symbols("y")
 
-            for i, raw_expr in enumerate(expr_list):
-                processed = self._preprocess_expr(raw_expr)
-                expr = self._parse_expr(processed, extra_symbols=("y",))
-                f = lambdify((sym_x, y_sym), expr, "numpy")
-                try:
-                    Z = f(X, Y)
-                    Z = np.array(Z, dtype=float)
-                    Z[~np.isfinite(Z)] = np.nan
-                except Exception:
-                    continue
-                ax.plot_surface(X, Y, Z, color=colors[i % len(colors)],
-                                alpha=0.6 if i > 0 else 0.85,
-                                linewidth=0, antialiased=True,
-                                label=f"$z = {latex(expr)}$")
-                descriptions.append(f"$z = {latex(expr)}$")
+                for i, raw_expr in enumerate(expr_list):
+                    processed = self._preprocess_expr(raw_expr)
+                    expr = self._parse_expr(processed, extra_symbols=("y",))
+                    f = lambdify((sym_x, y_sym), expr, "numpy")
+                    try:
+                        Z = self._eval_real_array(f(X, Y), X.shape)
+                    except Exception:
+                        continue
+                    if np.all(np.isnan(Z)):
+                        continue
+                    ax.plot_surface(X, Y, Z, color=colors[i % len(colors)],
+                                    alpha=0.6 if i > 0 else 0.85,
+                                    linewidth=0, antialiased=True,
+                                    label=self._safe_math_label(expr, prefix="z = "))
+                    descriptions.append(f"$z = {latex(expr)}$")
 
-            if not descriptions:
-                return "❌ 所有表达式均无法计算。"
+                if not descriptions:
+                    return "❌ 所有表达式均无法计算。"
 
-            ax.set_xlabel(xlabel or "x", fontsize=10)
-            ax.set_ylabel(ylabel or "y", fontsize=10)
-            ax.set_zlabel(zlabel or "z", fontsize=10)
-            ax.set_title(title, fontsize=14)
-            ax.legend(fontsize=9)
+                ax.set_xlabel(self._safe_text(xlabel or "x"), fontsize=10)
+                ax.set_ylabel(self._safe_text(ylabel or "y"), fontsize=10)
+                ax.set_zlabel(self._safe_text(zlabel or "z"), fontsize=10)
+                ax.set_title(self._safe_text(title), fontsize=14)
+                ax.legend(fontsize=9)
 
-            filename = f"plot_{uuid.uuid4().hex[:8]}.png"
-            filepath = os.path.join(self.plots_dir, filename)
-            fig.savefig(filepath, dpi=dpi, facecolor="white", bbox_inches="tight")
-            plt.close(fig)
+                filename = f"plot_{uuid.uuid4().hex[:8]}.png"
+                filepath = os.path.join(self.plots_dir, filename)
+                fig.savefig(filepath, dpi=dpi, facecolor="white", bbox_inches="tight")
+            finally:
+                plt.close(fig)
 
-            desc = "📈 已绘制 3D 曲面对比：" + ", ".join(descriptions) + f"。x/y 范围 [{x_min}, {x_max}]。"
+            desc = (
+                "📈 已绘制 3D 曲面对比："
+                + ", ".join(descriptions)
+                + f"。x 范围 [{x_min}, {x_max}]，y 范围 [{y_min}, {y_max}]。"
+            )
             await self._send_result(event, desc, filepath)
             return desc
         except SympifyError as e:
@@ -1123,29 +1237,43 @@ class MathPlotterCore:
 
             dpi = self._get_config("plot_dpi", 120)
             fig = plt.figure(figsize=(12, 9), dpi=dpi, facecolor="white")
-            ax = fig.add_subplot(111, projection="3d")
-            ax.computed_zorder = False
+            try:
+                ax = fig.add_subplot(111, projection="3d")
+                ax.computed_zorder = False
 
-            # 在每个 z 切片上绘制 F(x,y,z)=0 的等高线
-            for z_val in zs:
-                try:
-                    Zslice = np.full_like(X2d, z_val)
-                    V_slice = f(X2d, Y2d, Zslice)
-                    V_slice = np.array(V_slice, dtype=float)
-                    ax.contour(X2d, Y2d, V_slice, levels=[0], colors="#2196F3",
-                               linewidths=0.6, alpha=0.5, zdir="z", offset=z_val)
-                except Exception:
-                    continue
+                # 在每个 z 切片上绘制 F(x,y,z)=0 的等高线
+                drawn = 0
+                for z_val in zs:
+                    try:
+                        Zslice = np.full_like(X2d, z_val)
+                        V_slice = self._eval_real_array(f(X2d, Y2d, Zslice), X2d.shape)
+                        if np.all(np.isnan(V_slice)):
+                            continue
+                        vmin, vmax = float(np.nanmin(V_slice)), float(np.nanmax(V_slice))
+                        if vmin > 0 or vmax < 0:
+                            continue
+                        ax.contour(X2d, Y2d, V_slice, levels=[0], colors="#2196F3",
+                                   linewidths=0.6, alpha=0.5, zdir="z", offset=z_val)
+                        drawn += 1
+                    except Exception:
+                        continue
 
-            ax.set_xlabel(xlabel or "x", fontsize=10)
-            ax.set_ylabel(ylabel or "y", fontsize=10)
-            ax.set_zlabel(zlabel or "z", fontsize=10)
-            ax.set_title(title or f"${latex(expr)} = 0$", fontsize=14)
+                if drawn == 0:
+                    return f"❌ 隐式曲面「{equation} = 0」在指定范围内没有解曲面。"
 
-            filename = f"plot_{uuid.uuid4().hex[:8]}.png"
-            filepath = os.path.join(self.plots_dir, filename)
-            fig.savefig(filepath, dpi=dpi, facecolor="white", bbox_inches="tight")
-            plt.close(fig)
+                ax.set_xlabel(self._safe_text(xlabel or "x"), fontsize=10)
+                ax.set_ylabel(self._safe_text(ylabel or "y"), fontsize=10)
+                ax.set_zlabel(self._safe_text(zlabel or "z"), fontsize=10)
+                ax.set_title(
+                    self._safe_text(title) if title else self._safe_math_label(expr, suffix=" = 0"),
+                    fontsize=14,
+                )
+
+                filename = f"plot_{uuid.uuid4().hex[:8]}.png"
+                filepath = os.path.join(self.plots_dir, filename)
+                fig.savefig(filepath, dpi=dpi, facecolor="white", bbox_inches="tight")
+            finally:
+                plt.close(fig)
 
             description = (f"📈 已绘制隐式曲面 ${latex(expr)} = 0$ 的 3D 图像，"
                            f"范围 x[{x_min},{x_max}] y[{y_min},{y_max}] z[{z_min},{z_max}]。")
@@ -1199,9 +1327,9 @@ class MathPlotterCore:
 
             t_vals = np.linspace(t_min, t_max, 2000)
             try:
-                x_vals = np.array(fx(t_vals), dtype=float)
-                y_vals = np.array(fy(t_vals), dtype=float)
-                z_vals = np.array(fz(t_vals), dtype=float)
+                x_vals = self._eval_real_array(fx(t_vals), t_vals.shape)
+                y_vals = self._eval_real_array(fy(t_vals), t_vals.shape)
+                z_vals = self._eval_real_array(fz(t_vals), t_vals.shape)
             except Exception:
                 return "❌ 无法计算表达式的函数值，请检查定义域。"
 
@@ -1212,19 +1340,28 @@ class MathPlotterCore:
 
             dpi = self._get_config("plot_dpi", 120)
             fig = plt.figure(figsize=(12, 9), dpi=dpi, facecolor="white")
-            ax = fig.add_subplot(111, projection="3d")
-            ax.computed_zorder = False
+            try:
+                ax = fig.add_subplot(111, projection="3d")
+                ax.computed_zorder = False
 
-            ax.plot(x_vals, y_vals, z_vals, linewidth=1.5, color="#2196F3")
-            ax.set_xlabel(xlabel or "x", fontsize=10)
-            ax.set_ylabel(ylabel or "y", fontsize=10)
-            ax.set_zlabel(zlabel or "z", fontsize=10)
-            ax.set_title(title or f"$(x,y,z) = ({latex(expr_x)},\\, {latex(expr_y)},\\, {latex(expr_z)})$", fontsize=14)
+                ax.plot(x_vals, y_vals, z_vals, linewidth=1.5, color="#2196F3")
+                ax.set_xlabel(self._safe_text(xlabel or "x"), fontsize=10)
+                ax.set_ylabel(self._safe_text(ylabel or "y"), fontsize=10)
+                ax.set_zlabel(self._safe_text(zlabel or "z"), fontsize=10)
+                if title:
+                    ax.set_title(self._safe_text(title), fontsize=14)
+                else:
+                    tex_x, tex_y, tex_z = latex(expr_x), latex(expr_y), latex(expr_z)
+                    if any(tok in t for t in (tex_x, tex_y, tex_z) for tok in (r"\begin", r"\text")):
+                        ax.set_title(f"(x,y,z) = ({expr_x}, {expr_y}, {expr_z})".replace("$", r"\$"), fontsize=14)
+                    else:
+                        ax.set_title(f"$(x,y,z) = ({tex_x},\\, {tex_y},\\, {tex_z})$", fontsize=14)
 
-            filename = f"plot_{uuid.uuid4().hex[:8]}.png"
-            filepath = os.path.join(self.plots_dir, filename)
-            fig.savefig(filepath, dpi=dpi, facecolor="white", bbox_inches="tight")
-            plt.close(fig)
+                filename = f"plot_{uuid.uuid4().hex[:8]}.png"
+                filepath = os.path.join(self.plots_dir, filename)
+                fig.savefig(filepath, dpi=dpi, facecolor="white", bbox_inches="tight")
+            finally:
+                plt.close(fig)
 
             description = (f"📈 已绘制三维参数曲线 $(x,y,z) = ({latex(expr_x)},\\, {latex(expr_y)},\\, {latex(expr_z)})$，"
                            f"t 范围 [{t_min:.2f}, {t_max:.2f}]。")
@@ -1265,26 +1402,31 @@ class MathPlotterCore:
             xlabel = self._sanitize_math_text(xlabel)
             ylabel = self._sanitize_math_text(ylabel)
 
+            parsed_vecs = [self._parse_vector_def(vec_str) for vec_str in vector_list]
             fig, ax = self._make_figure()
-            lw = self._get_config("line_width", 2.0)
-            all_x, all_y = [], []
+            try:
+                lw = self._get_config("line_width", 2.0)
+                all_x, all_y = [], []
 
-            for vec_str in vector_list:
-                vd = self._parse_vector_def(vec_str)
-                self._draw_2d_arrow(ax, vd["start"], vd["end"], vd["color"], lw, vd["label"])
-                all_x.extend([vd["start"][0], vd["end"][0]])
-                all_y.extend([vd["start"][1], vd["end"][1]])
+                for vd in parsed_vecs:
+                    self._draw_2d_arrow(ax, vd["start"], vd["end"], vd["color"], lw, vd["label"])
+                    all_x.extend([vd["start"][0], vd["end"][0]])
+                    all_y.extend([vd["start"][1], vd["end"][1]])
 
-            self._style_axes(ax)
-            if xlabel: ax.set_xlabel(xlabel)
-            if ylabel: ax.set_ylabel(ylabel)
-            ax.set_title(title or "二维向量图", fontsize=14)
-            margin = max(max(all_x) - min(all_x), max(all_y) - min(all_y), 4) * 0.2 + 1
-            ax.set_xlim(min(all_x) - margin, max(all_x) + margin)
-            ax.set_ylim(min(all_y) - margin, max(all_y) + margin)
-            ax.set_aspect("equal")
+                self._style_axes(ax)
+                if xlabel:
+                    ax.set_xlabel(self._safe_text(xlabel))
+                if ylabel:
+                    ax.set_ylabel(self._safe_text(ylabel))
+                ax.set_title(self._safe_text(title) or "二维向量图", fontsize=14)
+                margin = max(max(all_x) - min(all_x), max(all_y) - min(all_y), 4) * 0.2 + 1
+                ax.set_xlim(min(all_x) - margin, max(all_x) + margin)
+                ax.set_ylim(min(all_y) - margin, max(all_y) + margin)
+                ax.set_aspect("equal")
 
-            filepath = self._save_and_close(fig)
+                filepath = self._save_and_close(fig)
+            finally:
+                plt.close(fig)
             description = f"📐 已绘制二维向量图（{len(vector_list)} 个向量）。"
             await self._send_result(event, description, filepath)
             return description
@@ -1371,36 +1513,41 @@ class MathPlotterCore:
             rx, ry = v1x + v2x, v1y + v2y
 
             fig, ax = self._make_figure()
-            lw = self._get_config("line_width", 2.0)
+            try:
+                lw = self._get_config("line_width", 2.0)
 
-            # v1（蓝）
-            self._draw_2d_arrow(ax, (0, 0), (v1x, v1y), "#2196F3", lw,
-                                f"v1=({v1x},{v1y})", (0.12, -0.12))
-            # v2（红）
-            self._draw_2d_arrow(ax, (0, 0), (v2x, v2y), "#F44336", lw,
-                                f"v2=({v2x},{v2y})", (0.12, -0.12))
-            # 平行四边形辅助线（虚线）：从 v1 终点平移 v2，从 v2 终点平移 v1
-            ax.plot([v1x, rx], [v1y, ry], linestyle="--", linewidth=1.2,
-                    color="#9E9E9E", zorder=2)
-            ax.plot([v2x, rx], [v2y, ry], linestyle="--", linewidth=1.2,
-                    color="#9E9E9E", zorder=2)
-            # 结果向量 v1+v2（绿）
-            self._draw_2d_arrow(ax, (0, 0), (rx, ry), "#4CAF50", lw + 1,
-                                f"v1+v2=({rx},{ry})", (0.15, -0.15))
+                # v1（蓝）
+                self._draw_2d_arrow(ax, (0, 0), (v1x, v1y), "#2196F3", lw,
+                                    f"v1=({v1x},{v1y})", (0.12, -0.12))
+                # v2（红）
+                self._draw_2d_arrow(ax, (0, 0), (v2x, v2y), "#F44336", lw,
+                                    f"v2=({v2x},{v2y})", (0.12, -0.12))
+                # 平行四边形辅助线（虚线）：从 v1 终点平移 v2，从 v2 终点平移 v1
+                ax.plot([v1x, rx], [v1y, ry], linestyle="--", linewidth=1.2,
+                        color="#9E9E9E", zorder=2)
+                ax.plot([v2x, rx], [v2y, ry], linestyle="--", linewidth=1.2,
+                        color="#9E9E9E", zorder=2)
+                # 结果向量 v1+v2（绿）
+                self._draw_2d_arrow(ax, (0, 0), (rx, ry), "#4CAF50", lw + 1,
+                                    f"v1+v2=({rx},{ry})", (0.15, -0.15))
 
-            self._style_axes(ax)
-            if xlabel: ax.set_xlabel(xlabel)
-            if ylabel: ax.set_ylabel(ylabel)
-            ax.set_title(title or f"向量加法: v1+v2 = ({rx},{ry})", fontsize=15)
-            all_x = [0, v1x, v2x, rx]
-            all_y = [0, v1y, v2y, ry]
-            x_margin = (max(all_x) - min(all_x)) * 0.2 + 1.5
-            y_margin = (max(all_y) - min(all_y)) * 0.2 + 1.5
-            ax.set_xlim(min(all_x) - x_margin, max(all_x) + x_margin)
-            ax.set_ylim(min(all_y) - y_margin, max(all_y) + y_margin)
-            ax.set_aspect("equal")
+                self._style_axes(ax)
+                if xlabel:
+                    ax.set_xlabel(self._safe_text(xlabel))
+                if ylabel:
+                    ax.set_ylabel(self._safe_text(ylabel))
+                ax.set_title(self._safe_text(title) or f"向量加法: v1+v2 = ({rx},{ry})", fontsize=15)
+                all_x = [0, v1x, v2x, rx]
+                all_y = [0, v1y, v2y, ry]
+                x_margin = (max(all_x) - min(all_x)) * 0.2 + 1.5
+                y_margin = (max(all_y) - min(all_y)) * 0.2 + 1.5
+                ax.set_xlim(min(all_x) - x_margin, max(all_x) + x_margin)
+                ax.set_ylim(min(all_y) - y_margin, max(all_y) + y_margin)
+                ax.set_aspect("equal")
 
-            filepath = self._save_and_close(fig)
+                filepath = self._save_and_close(fig)
+            finally:
+                plt.close(fig)
             description = f"📐 已绘制向量加法演示：v1=({v1x},{v1y}) + v2=({v2x},{v2y}) = ({rx},{ry})。"
             await self._send_result(event, description, filepath)
             return description
@@ -1434,32 +1581,39 @@ class MathPlotterCore:
             ylabel = self._sanitize_math_text(ylabel)
             px, py = self._parse_point(vector)
             k = float(scalar)
+            if not math.isfinite(k):
+                raise ValueError("标量 k 必须是有限数字")
             sx, sy = k * px, k * py
 
             fig, ax = self._make_figure()
-            lw = self._get_config("line_width", 2.0)
+            try:
+                lw = self._get_config("line_width", 2.0)
 
-            # 原向量（灰色虚线 + 实心箭）
-            self._draw_2d_arrow(ax, (0, 0), (px, py), "#9E9E9E", lw,
-                                f"v=({px},{py})", (0.12, -0.12))
-            # 缩放后向量（橙/紫色）
-            sc_color = "#FF9800" if k >= 0 else "#9C27B0"
-            self._draw_2d_arrow(ax, (0, 0), (sx, sy), sc_color, lw + 1,
-                                f"{k}v=({sx:.1f},{sy:.1f})", (0.15, -0.15))
+                # 原向量（灰色虚线 + 实心箭）
+                self._draw_2d_arrow(ax, (0, 0), (px, py), "#9E9E9E", lw,
+                                    f"v=({px},{py})", (0.12, -0.12))
+                # 缩放后向量（橙/紫色）
+                sc_color = "#FF9800" if k >= 0 else "#9C27B0"
+                self._draw_2d_arrow(ax, (0, 0), (sx, sy), sc_color, lw + 1,
+                                    f"{k}v=({sx:.1f},{sy:.1f})", (0.15, -0.15))
 
-            self._style_axes(ax)
-            if xlabel: ax.set_xlabel(xlabel)
-            if ylabel: ax.set_ylabel(ylabel)
-            ax.set_title(title or f"向量数乘: {k}·v = ({sx:.1f},{sy:.1f})", fontsize=15)
-            all_x = [0, px, sx]
-            all_y = [0, py, sy]
-            x_margin = (max(all_x) - min(all_x)) * 0.2 + 1.5
-            y_margin = (max(all_y) - min(all_y)) * 0.2 + 1.5
-            ax.set_xlim(min(all_x) - x_margin, max(all_x) + x_margin)
-            ax.set_ylim(min(all_y) - y_margin, max(all_y) + y_margin)
-            ax.set_aspect("equal")
+                self._style_axes(ax)
+                if xlabel:
+                    ax.set_xlabel(self._safe_text(xlabel))
+                if ylabel:
+                    ax.set_ylabel(self._safe_text(ylabel))
+                ax.set_title(self._safe_text(title) or f"向量数乘: {k}·v = ({sx:.1f},{sy:.1f})", fontsize=15)
+                all_x = [0, px, sx]
+                all_y = [0, py, sy]
+                x_margin = (max(all_x) - min(all_x)) * 0.2 + 1.5
+                y_margin = (max(all_y) - min(all_y)) * 0.2 + 1.5
+                ax.set_xlim(min(all_x) - x_margin, max(all_x) + x_margin)
+                ax.set_ylim(min(all_y) - y_margin, max(all_y) + y_margin)
+                ax.set_aspect("equal")
 
-            filepath = self._save_and_close(fig)
+                filepath = self._save_and_close(fig)
+            finally:
+                plt.close(fig)
             description = f"📐 已绘制向量数乘演示：{k}·v = ({sx:.1f},{sy:.1f})。"
             await self._send_result(event, description, filepath)
             return description
@@ -1501,32 +1655,40 @@ class MathPlotterCore:
             b2 = (float(matches[1][0]), float(matches[1][1]))
 
             fig, ax = self._make_figure()
-            lw = self._get_config("line_width", 2.0)
+            try:
+                lw = self._get_config("line_width", 2.0)
 
-            # 标准基 e1, e2（灰色）
-            self._draw_2d_arrow(ax, (0, 0), (1, 0), "#9E9E9E", lw,
-                                "e1=(1,0)", (-0.1, -0.25))
-            self._draw_2d_arrow(ax, (0, 0), (0, 1), "#9E9E9E", lw,
-                                "e2=(0,1)", (-0.35, -0.05))
-            # 新基 b1（红）, b2（蓝）
-            self._draw_2d_arrow(ax, (0, 0), b1, "#F44336", lw + 1,
-                                f"b1=({b1[0]},{b1[1]})", (0.12, -0.15))
-            self._draw_2d_arrow(ax, (0, 0), b2, "#2196F3", lw + 1,
-                                f"b2=({b2[0]},{b2[1]})", (0.12, -0.15))
+                # 标准基 e1, e2（灰色）
+                self._draw_2d_arrow(ax, (0, 0), (1, 0), "#9E9E9E", lw,
+                                    "e1=(1,0)", (-0.1, -0.25))
+                self._draw_2d_arrow(ax, (0, 0), (0, 1), "#9E9E9E", lw,
+                                    "e2=(0,1)", (-0.35, -0.05))
+                # 新基 b1（红）, b2（蓝）
+                self._draw_2d_arrow(ax, (0, 0), b1, "#F44336", lw + 1,
+                                    f"b1=({b1[0]},{b1[1]})", (0.12, -0.15))
+                self._draw_2d_arrow(ax, (0, 0), b2, "#2196F3", lw + 1,
+                                    f"b2=({b2[0]},{b2[1]})", (0.12, -0.15))
 
-            self._style_axes(ax)
-            if xlabel: ax.set_xlabel(xlabel)
-            if ylabel: ax.set_ylabel(ylabel)
-            ax.set_title(title or f"基变换: 标准基 -> b1=({b1[0]},{b1[1]}), b2=({b2[0]},{b2[1]})", fontsize=15)
-            all_x = [0, 1, b1[0], b2[0]]
-            all_y = [0, 1, b1[1], b2[1]]
-            x_margin = (max(all_x) - min(all_x)) * 0.2 + 1.5
-            y_margin = (max(all_y) - min(all_y)) * 0.2 + 1.5
-            ax.set_xlim(min(all_x) - x_margin, max(all_x) + x_margin)
-            ax.set_ylim(min(all_y) - y_margin, max(all_y) + y_margin)
-            ax.set_aspect("equal")
+                self._style_axes(ax)
+                if xlabel:
+                    ax.set_xlabel(self._safe_text(xlabel))
+                if ylabel:
+                    ax.set_ylabel(self._safe_text(ylabel))
+                ax.set_title(
+                    self._safe_text(title) or f"基变换: 标准基 -> b1=({b1[0]},{b1[1]}), b2=({b2[0]},{b2[1]})",
+                    fontsize=15,
+                )
+                all_x = [0, 1, b1[0], b2[0]]
+                all_y = [0, 1, b1[1], b2[1]]
+                x_margin = (max(all_x) - min(all_x)) * 0.2 + 1.5
+                y_margin = (max(all_y) - min(all_y)) * 0.2 + 1.5
+                ax.set_xlim(min(all_x) - x_margin, max(all_x) + x_margin)
+                ax.set_ylim(min(all_y) - y_margin, max(all_y) + y_margin)
+                ax.set_aspect("equal")
 
-            filepath = self._save_and_close(fig)
+                filepath = self._save_and_close(fig)
+            finally:
+                plt.close(fig)
             description = (f"📐 已绘制基变换演示：标准基 e1=(1,0), e2=(0,1) "
                            f"→ 新基 b1=({b1[0]},{b1[1]}), b2=({b2[0]},{b2[1]})。")
             await self._send_result(event, description, filepath)

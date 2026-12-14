@@ -45,15 +45,20 @@
     min-height: 1872px;
     margin: 0 auto;
     background-color: #ebe4f2;
-    {% if background_image %}
-    background-image: url("{{ background_image }}");
-    {% endif %}
-    background-size: 100% auto;
-    background-repeat: no-repeat;
-    background-position: top center;
     padding: 636px 64px 65px;
     box-sizing: border-box;
     position: relative;
+    overflow: hidden;
+}
+#background-page .__bg-image {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: auto;
+    z-index: 0;
+    pointer-events: none;
+    user-select: none;
 }
 #background-page:before {
     content: "";
@@ -206,6 +211,9 @@
 <body>
 <div id="app">
     <div id="background-page">
+        {% if background_image %}
+        <img class="__bg-image" src="{{ background_image }}" alt="" />
+        {% endif %}
         <div class="__title">
             <img src="{{ avatar }}" class="__title-image" alt="Bot Profile" />
             <span class="__title-text" id="config_name">{{ bot_name }}</span>

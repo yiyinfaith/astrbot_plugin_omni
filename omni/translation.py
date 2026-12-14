@@ -42,8 +42,12 @@ async def translate(appid: str, secret: str, target_name: str, text: str) -> str
         result = json.loads(body.decode("utf-8", errors="ignore"))
     except ValueError:
         return f"翻译失败: HTTP {status}"
-    if "trans_result" in result:
-        return "翻译结果: " + "\n".join(item.get("dst", "") for item in result["trans_result"])
+    if not isinstance(result, dict):
+        return f"翻译失败: 接口返回异常（HTTP {status}）"
+    trans_result = result.get("trans_result")
+    if isinstance(trans_result, list):
+        lines = [str(item.get("dst", "")) for item in trans_result if isinstance(item, dict)]
+        return "翻译结果: " + "\n".join(lines)
     code = str(result.get("error_code", ""))
     hint = ERROR_HINTS.get(code)
     return f"翻译失败: {hint}（{code}）" if hint else f"翻译失败: {result.get('error_msg', '未知错误')}"

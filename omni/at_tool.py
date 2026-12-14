@@ -67,14 +67,14 @@ def normalize_prompt(text: object) -> str:
 
 
 def has_tag(chain: list) -> bool:
-    return any(isinstance(comp, Plain) and "[at:" in (comp.text or "") for comp in chain)
+    return any(isinstance(comp, Plain) and TAG_PATTERN.search(comp.text or "") for comp in chain)
 
 
 def strip_tags(chain: list) -> list:
     """删掉文字里的标签，只剩空白的文字段一并去掉。"""
     result = []
     for comp in chain:
-        if isinstance(comp, Plain) and "[at:" in (comp.text or ""):
+        if isinstance(comp, Plain) and TAG_PATTERN.search(comp.text or ""):
             text = TAG_AND_SPACES.sub("", comp.text)
             if not text.strip():
                 continue
@@ -146,11 +146,12 @@ def convert_tags(chain: list, allow_all: bool) -> list:
     index = 0
     while index < len(result):
         if isinstance(result[index], At):
-            following = next((c for c in result[index + 1 :] if isinstance(c, Plain)), None)
-            if following is None:
-                result.insert(index + 1, Plain(AFTER_AT))
+            next_comp = result[index + 1] if index + 1 < len(result) else None
+            if isinstance(next_comp, Plain):
+                if not next_comp.text.startswith(AFTER_AT):
+                    next_comp.text = AFTER_AT + next_comp.text
             else:
-                following.text = AFTER_AT + following.text
+                result.insert(index + 1, Plain(AFTER_AT))
         index += 1
     return [comp for comp in result if not (isinstance(comp, Plain) and not comp.text)]
 
@@ -201,11 +202,14 @@ class AtTool:
         """只在 QQ 群聊注入 @ 的使用说明。"""
         if not supports_at(event):
             return
-        if self.prompt:
-            req.system_prompt = f"{req.system_prompt or ''}\n\n{self.prompt}"
+        current = req.system_prompt or ""
+        if self.prompt and self.prompt not in current:
+            current = f"{current}\n\n{self.prompt}" if current else self.prompt
+            req.system_prompt = current
         if not self.verify_permission:
             return
-        req.system_prompt = f"{req.system_prompt or ''}{PERMISSION_RULE}"
+        if PERMISSION_RULE.strip() not in current:
+            req.system_prompt = f"{current}{PERMISSION_RULE}"
         allowed, reason = await _at_all_permission(event)
         _append_note(req, ALLOWED_NOTE if allowed else DENIED_NOTE.format(reason=reason))
 
@@ -240,12 +244,14 @@ async def get_group_members(event: Any, keyword: Any = "") -> str:
     except Exception as exc:
         logger.error(f"[@工具] 查询群成员失败: {exc}")
         return _error("查询群成员失败，请稍后再试。")
-    if not raw_members:
+    if not isinstance(raw_members, list) or not raw_members:
         return _error("无法获取成员列表或机器人权限不足。")
 
     needle = str(keyword or "").strip().casefold()
     members = []
     for member in raw_members:
+        if not isinstance(member, dict):
+            continue
         user_id = str(member.get("user_id", ""))
         nickname = str(member.get("nickname", "") or "")
         card = str(member.get("card", "") or "")

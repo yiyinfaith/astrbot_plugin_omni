@@ -35,6 +35,7 @@ class Backup:
     messages: list[dict]
     rounds: int
     created: float = field(default_factory=time.time)
+    expected_history: list[dict] | None = None
 
 
 def parse_rounds(text: str) -> int | None:
@@ -64,6 +65,8 @@ def load_history(raw) -> list[dict]:
 
 def split_rounds(history: list[dict], rounds: int) -> tuple[list[dict], list[dict]] | None:
     """以每条 user 消息为一轮的起点切出最近 rounds 轮；被中断、没有回复的提问也算一轮。"""
+    if rounds <= 0:
+        return None
     starts = [i for i, msg in enumerate(history) if isinstance(msg, dict) and msg.get("role") == "user"]
     if len(starts) < rounds:
         return None
@@ -75,7 +78,7 @@ def _plain(content) -> str:
     """提取消息里用户能看到的文字，去掉 AstrBot 注入的 system_reminder、知识库等内容。"""
     if isinstance(content, list):
         parts = [
-            str(item.get("text", ""))
+            str(item.get("text") or "")
             for item in content
             if isinstance(item, dict) and item.get("type") == "text"
         ]
@@ -115,6 +118,7 @@ class Rewinder:
 
     def __init__(self) -> None:
         self.backups: dict[str, Backup] = {}
+        self._gen: dict[str, int] = {}
         self.lock = asyncio.Lock()
 
     def _prune(self) -> None:
@@ -123,11 +127,13 @@ class Rewinder:
             del self.backups[key]
 
     def drop(self, umo: str) -> None:
+        self._gen[umo] = self._gen.get(umo, 0) + 1
         self.backups.pop(umo, None)
 
     async def rewind(self, conv_mgr, umo: str, rounds: int) -> str:
         async with self.lock:
             self._prune()
+            gen_before = self._gen.get(umo, 0)
             cid = await conv_mgr.get_curr_conversation_id(umo)
             conversation = await conv_mgr.get_conversation(umo, cid) if cid else None
             if not conversation:
@@ -147,11 +153,23 @@ class Rewinder:
                 if _is_conflict_error(exc):
                     return CONFLICT_MESSAGE
                 raise
-            old = self.backups.get(umo)
-            if old and old.conversation_id == conversation.cid:
-                self.backups[umo] = Backup(conversation.cid, removed + old.messages, rounds + old.rounds)
-            else:
-                self.backups[umo] = Backup(conversation.cid, removed, rounds)
+            # 若 await 期间有新对话打断并调用了 drop(umo)，不再写回已作废的备份
+            if self._gen.get(umo, 0) == gen_before:
+                old = self.backups.get(umo)
+                if old and old.conversation_id == conversation.cid:
+                    self.backups[umo] = Backup(
+                        conversation.cid,
+                        removed + old.messages,
+                        rounds + old.rounds,
+                        expected_history=list(kept),
+                    )
+                else:
+                    self.backups[umo] = Backup(
+                        conversation.cid,
+                        removed,
+                        rounds,
+                        expected_history=list(kept),
+                    )
         return f"🗑️ 已回退 {rounds} 轮对话:\n\n{preview(removed)}\n\n💡 下一次对话前发送 /取消回退 可以恢复"
 
     async def restore(self, conv_mgr, umo: str) -> str:
@@ -160,6 +178,10 @@ class Rewinder:
             backup = self.backups.get(umo)
             if backup is None:
                 return "没有可恢复的对话 ❌"
+            curr_cid = await conv_mgr.get_curr_conversation_id(umo)
+            if curr_cid != backup.conversation_id:
+                self.drop(umo)
+                return "当前已切换到其他对话，原回退备份已失效 ❌"
             conversation = await conv_mgr.get_conversation(umo, backup.conversation_id)
             if conversation is None:
                 self.drop(umo)
@@ -168,6 +190,9 @@ class Rewinder:
                 history = load_history(conversation.history)
             except (ValueError, TypeError):
                 return "对话历史格式异常，无法恢复 ❌"
+            if backup.expected_history is not None and history != backup.expected_history:
+                self.drop(umo)
+                return "对话内容已发生变化，无法恢复 ❌"
             try:
                 await conv_mgr.update_conversation(umo, backup.conversation_id, history=history + backup.messages)
             except Exception as exc:

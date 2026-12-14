@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import time
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Any
@@ -38,7 +39,13 @@ GROUP_MEMBER_CANDIDATE_LIMIT = 8
 GROUP_BIRTHDAY_LOOKUP_CONCURRENCY = 5
 GROUP_UPCOMING_BIRTHDAY_DEFAULT_DAYS = 7
 GROUP_UPCOMING_BIRTHDAY_MAX_DAYS = 366
-QQ_ID_PATTERN = re.compile(r"\d{5,12}")
+GROUP_UPCOMING_BIRTHDAY_MAX_MEMBERS = 120
+GROUP_UPCOMING_BIRTHDAY_TIMEOUT_SECONDS = 15.0
+_BIRTHDAY_CACHE_TTL_SECONDS = 12 * 60 * 60
+_BIRTHDAY_CACHE_MAX_ENTRIES = 2000
+_BIRTHDAY_CACHE: dict[tuple[str, str], tuple[float, dict[str, str] | None]] = {}
+QQ_ID_EXACT_PATTERN = re.compile(r"^(?:@|qq\s*[:：]?\s*)?(\d{5,12})$", re.IGNORECASE)
+QQ_ID_MENTION_PATTERN = re.compile(r"(?:[（(]|\[at:)(\d{5,12})(?:[）)\]])")
 
 
 class GroupIdentityToolsModule:
@@ -501,21 +508,26 @@ async def query_group_upcoming_birthdays(
         log_query_failure(logger, "upcoming_birthdays", exc)
         return format_tool_result({"ok": False, "error": "query_failed"})
 
+    truncated = len(members) > GROUP_UPCOMING_BIRTHDAY_MAX_MEMBERS
+    target_members = members[:GROUP_UPCOMING_BIRTHDAY_MAX_MEMBERS]
     birthdays = await collect_upcoming_birthdays(
         context,
-        members,
+        target_members,
         normalized_days,
         today or date.today(),
         logger=logger,
     )
-    return format_tool_result(
-        {
-            "ok": True,
-            "group": build_group_metadata(context, include_name=True),
-            "days": normalized_days,
-            "birthdays": birthdays,
-        },
-    )
+    payload: dict[str, Any] = {
+        "ok": True,
+        "group": build_group_metadata(context, include_name=True),
+        "days": normalized_days,
+        "birthdays": birthdays,
+    }
+    if truncated:
+        payload["truncated"] = True
+        payload["checked_members"] = len(target_members)
+        payload["total_members"] = len(members)
+    return format_tool_result(payload)
 
 
 @dataclass(frozen=True)
@@ -606,10 +618,18 @@ async def resolve_member_for_query(
 
     user_id = extract_user_id(target_text)
     if user_id:
-        member = await fetch_group_member_info(context, user_id)
-        if member is None:
-            return MemberResolution(error="member_not_found")
-        return MemberResolution(member=member)
+        try:
+            member = await fetch_group_member_info(context, user_id)
+        except Exception:
+            member = None
+        if member is not None:
+            return MemberResolution(member=member)
+        # 按 QQ 号查不到或协议端报错时回退到群成员名单按昵称/名片匹配
+        member_list = await fetch_group_member_list(context)
+        by_id = next((m for m in member_list if str(m.get("user_id", "")) == user_id), None)
+        if by_id is not None:
+            return MemberResolution(member=by_id)
+        return resolve_member_by_name(member_list, target_text)
 
     member_list = await fetch_group_member_list(context)
     return resolve_member_by_name(member_list, target_text)
@@ -624,12 +644,26 @@ async def fetch_member_birthday(
     user_id = member.get("user_id")
     if not user_id:
         return None
-    return await fetch_user_birthday(
+    cache_key = (str(context.self_id or ""), str(user_id))
+    now = time.monotonic()
+    cached = _BIRTHDAY_CACHE.get(cache_key)
+    if cached is not None and now - cached[0] < _BIRTHDAY_CACHE_TTL_SECONDS:
+        return cached[1]
+    birthday = await fetch_user_birthday(
         context.event,
         user_id=user_id,
         self_id=context.self_id,
         logger=logger,
     )
+    if len(_BIRTHDAY_CACHE) >= _BIRTHDAY_CACHE_MAX_ENTRIES and cache_key not in _BIRTHDAY_CACHE:
+        expired = [k for k, (ts, _) in _BIRTHDAY_CACHE.items() if now - ts >= _BIRTHDAY_CACHE_TTL_SECONDS]
+        for k in expired:
+            _BIRTHDAY_CACHE.pop(k, None)
+        if len(_BIRTHDAY_CACHE) >= _BIRTHDAY_CACHE_MAX_ENTRIES:
+            oldest = min(_BIRTHDAY_CACHE, key=lambda k: _BIRTHDAY_CACHE[k][0])
+            _BIRTHDAY_CACHE.pop(oldest, None)
+    _BIRTHDAY_CACHE[cache_key] = (now, birthday)
+    return birthday
 
 
 async def collect_upcoming_birthdays(
@@ -639,6 +673,7 @@ async def collect_upcoming_birthdays(
     today: date,
     *,
     logger: Any | None = None,
+    timeout_seconds: float = GROUP_UPCOMING_BIRTHDAY_TIMEOUT_SECONDS,
 ) -> list[dict[str, Any]]:
     semaphore = asyncio.Semaphore(GROUP_BIRTHDAY_LOOKUP_CONCURRENCY)
 
@@ -661,14 +696,21 @@ async def collect_upcoming_birthdays(
             "days_until": days_until,
         }
 
-    collected = await asyncio.gather(
-        *(collect_one(member) for member in members),
-        return_exceptions=True,
-    )
+    tasks = [asyncio.create_task(collect_one(member)) for member in members]
+    if not tasks:
+        return []
+    done, pending = await asyncio.wait(tasks, timeout=max(0.5, float(timeout_seconds)))
+    for task in pending:
+        task.cancel()
+    if pending:
+        await asyncio.gather(*pending, return_exceptions=True)
+
     birthdays: list[dict[str, Any]] = []
-    for item in collected:
-        if isinstance(item, Exception):
-            log_query_failure(logger, "upcoming_birthdays_member", item)
+    for task in done:
+        try:
+            item = task.result()
+        except Exception as exc:
+            log_query_failure(logger, "upcoming_birthdays_member", exc)
             continue
         if item is not None:
             birthdays.append(item)
@@ -731,10 +773,14 @@ def sort_upcoming_birthday_key(item: dict[str, Any]) -> tuple[Any, ...]:
 
 
 def extract_user_id(target: str) -> str | None:
-    match = QQ_ID_PATTERN.search(target)
-    if match is None:
-        return None
-    return match.group(0)
+    cleaned = (target or "").strip()
+    exact = QQ_ID_EXACT_PATTERN.match(cleaned)
+    if exact:
+        return exact.group(1)
+    mention = QQ_ID_MENTION_PATTERN.search(cleaned)
+    if mention:
+        return mention.group(1)
+    return None
 
 
 def resolve_member_by_name(
@@ -762,7 +808,8 @@ def resolve_member_by_name(
         member
         for member in members
         if any(
-            target_key in name or name in target_key
+            target_key in name
+            or (len(name) >= 2 and name in target_key and len(name) * 2 >= len(target_key))
             for name in get_exact_lookup_names(member)
         )
     ]
@@ -871,8 +918,14 @@ def build_group_metadata(
 def build_member_candidate(member: dict[str, Any]) -> dict[str, str]:
     candidate: dict[str, str] = {}
     put_required(candidate, "user_id", member.get("user_id"))
-    put_optional(candidate, "nickname", member.get("card") or member.get("nickname"))
-    put_optional(candidate, "account_nickname", member.get("nickname"))
+    display_nickname = sanitize_optional_metadata_value(
+        member.get("card")
+    ) or sanitize_optional_metadata_value(member.get("nickname"))
+    if display_nickname:
+        candidate["nickname"] = display_nickname
+    account_nickname = sanitize_optional_metadata_value(member.get("nickname"))
+    if account_nickname and account_nickname != display_nickname:
+        candidate["account_nickname"] = account_nickname
     put_optional(candidate, "role", member.get("role"))
     put_optional(
         candidate,

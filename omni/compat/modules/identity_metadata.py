@@ -54,8 +54,8 @@ class IdentityMetadataModule:
         group_member_identity_display: bool = False,
         birthday_info_display: bool = False,
     ) -> None:
-        removal = remove_builtin_identity_parts(req)
-        if not removal.removed_identity:
+        inspection = inspect_builtin_identity_parts(req)
+        if not inspection.removed_identity and not inspection.has_omni_identity:
             return
 
         group_member_identity = None
@@ -75,7 +75,7 @@ class IdentityMetadataModule:
             event,
             account_nickname_display=account_nickname_display,
             account_nickname_only=account_nickname_only,
-            group_name_display=removal.removed_group_name,
+            group_name_display=inspection.removed_group_name,
             group_member_identity=group_member_identity,
             group_management=group_management,
             birthday=birthday,
@@ -83,6 +83,8 @@ class IdentityMetadataModule:
         if not metadata:
             return
 
+        # 构造成功后再原子替换，避免中途失败或空元数据丢失原身份提示；支持幂等重入
+        remove_builtin_identity_parts(req)
         text = (
             "<system_reminder>\n"
             f"综合插件 identity metadata: {format_metadata_json(metadata)}\n"
@@ -97,15 +99,17 @@ class IdentityMetadataModule:
             "unknown",
         )
         has_account_nickname = "account_nickname" in metadata.get("user", {})
-        using_account_nickname_only = (
-            account_nickname_only
-            and metadata.get("user", {}).get("nickname")
-            == sanitize_optional_metadata_value(
-                get_account_nickname(
-                    getattr(getattr(event, "message_obj", None), "sender", None),
-                    getattr(event, "message_obj", None),
-                )
+        account_nick = sanitize_optional_metadata_value(
+            get_account_nickname(
+                getattr(getattr(event, "message_obj", None), "sender", None),
+                getattr(event, "message_obj", None),
             )
+        )
+        using_account_nickname_only = bool(
+            account_nickname_display
+            and account_nickname_only
+            and account_nick
+            and metadata.get("user", {}).get("nickname") == account_nick
         )
         self.logger.info(
             "综合插件 已优化身份元数据: session=%s, account_nickname=%s, account_only=%s",
@@ -132,12 +136,20 @@ class IdentityMetadataModule:
         management = await fetch_group_management_identity(event, logger=self.logger)
         if management is None:
             return None
-        if len(self._group_management_cache) >= GROUP_MANAGEMENT_CACHE_MAX_ENTRIES:
-            oldest_key = min(
-                self._group_management_cache,
-                key=lambda key: self._group_management_cache[key][0],
-            )
-            del self._group_management_cache[oldest_key]
+        if cache_key not in self._group_management_cache:
+            expired_keys = [
+                k
+                for k, (ts, _) in self._group_management_cache.items()
+                if now - ts >= GROUP_MANAGEMENT_CACHE_TTL_SECONDS
+            ]
+            for k in expired_keys:
+                self._group_management_cache.pop(k, None)
+            if len(self._group_management_cache) >= GROUP_MANAGEMENT_CACHE_MAX_ENTRIES:
+                oldest_key = min(
+                    self._group_management_cache,
+                    key=lambda key: self._group_management_cache[key][0],
+                )
+                del self._group_management_cache[oldest_key]
         self._group_management_cache[cache_key] = (now, management)
         return management
 
@@ -517,6 +529,7 @@ def create_text_part(text: str) -> Any:
 class BuiltinIdentityRemoval:
     removed_identity: bool = False
     removed_group_name: bool = False
+    has_omni_identity: bool = False
 
 
 @dataclass(frozen=True)
@@ -524,6 +537,46 @@ class BuiltinIdentityLineRemoval:
     text: str
     removed_identity: bool = False
     removed_group_name: bool = False
+
+
+_KNOWN_SYSTEM_REMINDER_PREFIXES = (
+    "Current datetime:",
+    "Current time:",
+    "Current date:",
+    "Session ",
+    "Platform:",
+    "Note:",
+    "Memory",
+    "Knowledge",
+)
+
+
+def inspect_builtin_identity_parts(req: Any) -> BuiltinIdentityRemoval:
+    """只读检查请求中是否存在内置身份提示或已注入的优化元数据，不修改请求。"""
+    parts = getattr(req, "extra_user_content_parts", None)
+    if not isinstance(parts, list) or not parts:
+        return BuiltinIdentityRemoval()
+    removed_identity = False
+    removed_group_name = False
+    has_omni_identity = False
+    for part in parts:
+        text = getattr(part, "text", None)
+        if not isinstance(text, str):
+            continue
+        if is_omni_identity_part(text):
+            has_omni_identity = True
+            if '"group":' in text and '"name":' in text:
+                removed_group_name = True
+            continue
+        remaining = remove_builtin_identity_lines(text)
+        if remaining is not None:
+            removed_identity = removed_identity or remaining.removed_identity
+            removed_group_name = removed_group_name or remaining.removed_group_name
+    return BuiltinIdentityRemoval(
+        removed_identity=removed_identity,
+        removed_group_name=removed_group_name,
+        has_omni_identity=has_omni_identity,
+    )
 
 
 def remove_builtin_identity_parts(req: Any) -> BuiltinIdentityRemoval:
@@ -534,6 +587,7 @@ def remove_builtin_identity_parts(req: Any) -> BuiltinIdentityRemoval:
     optimized_parts = []
     removed_identity = False
     removed_group_name = False
+    has_omni_identity = False
     for part in parts:
         text = getattr(part, "text", None)
         if not isinstance(text, str):
@@ -541,6 +595,7 @@ def remove_builtin_identity_parts(req: Any) -> BuiltinIdentityRemoval:
             continue
 
         if is_omni_identity_part(text):
+            has_omni_identity = True
             continue
 
         remaining_text = remove_builtin_identity_lines(
@@ -564,6 +619,7 @@ def remove_builtin_identity_parts(req: Any) -> BuiltinIdentityRemoval:
     return BuiltinIdentityRemoval(
         removed_identity=removed_identity,
         removed_group_name=removed_group_name,
+        has_omni_identity=has_omni_identity,
     )
 
 
@@ -581,11 +637,21 @@ def remove_builtin_identity_lines(
 
     removed_group_name = False
     kept_lines = []
+    skipping_identity_block = False
     for line in lines:
+        stripped = line.strip()
         if is_builtin_identity_line(line):
+            skipping_identity_block = True
             continue
         if is_builtin_group_name_line(line):
             removed_group_name = True
+            skipping_identity_block = True
+            continue
+        if skipping_identity_block:
+            # 防止多行恶意昵称/群名在按行删除后残留注入内容，仅保留已知非身份系统字段
+            if any(stripped.startswith(prefix) for prefix in _KNOWN_SYSTEM_REMINDER_PREFIXES):
+                skipping_identity_block = False
+                kept_lines.append(line)
             continue
         kept_lines.append(line)
 
@@ -603,11 +669,12 @@ def remove_builtin_identity_lines(
 
 
 def is_builtin_identity_line(line: str) -> bool:
-    return "User ID:" in line and "Nickname:" in line
+    stripped = line.strip()
+    return stripped.startswith("User ID:") and "Nickname:" in stripped
 
 
 def is_builtin_group_name_line(line: str) -> bool:
-    return line.startswith("Group name:")
+    return line.strip().startswith("Group name:")
 
 
 def is_omni_identity_part(text: str) -> bool:
@@ -621,9 +688,13 @@ def replace_text_part_text(part: Any, text: str) -> Any:
         part.text = text
         return part
     except Exception:
-        if TextPart is not None:
-            return TextPart(text=text)
-        return FallbackTextPart(text=text)
+        is_temp = bool(getattr(part, "_no_save", False) or getattr(part, "is_temp", False))
+        new_part = TextPart(text=text) if TextPart is not None else FallbackTextPart(text=text)
+        if is_temp:
+            mark_as_temp = getattr(new_part, "mark_as_temp", None)
+            if callable(mark_as_temp):
+                return mark_as_temp()
+        return new_part
 
 
 class FallbackTextPart:

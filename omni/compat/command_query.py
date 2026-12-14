@@ -41,7 +41,8 @@ class CommandQueryCore:
         """插件初始化"""
         self.context = context
         self.config = config
-        self.command_prefix = config.get('command_prefix', '/') if config else '/'
+        raw_prefix = config.get('command_prefix', '/') if config else '/'
+        self.command_prefix = '/' if raw_prefix is None else str(raw_prefix)
         logger.info(f'指令查询已加载 (指令前缀: {self.command_prefix})')
 
     def _replace_prefix(self, command: str) -> str:
@@ -63,7 +64,7 @@ class CommandQueryCore:
         command = ' '.join((command or '').strip().split())
         if not command:
             return ''
-        if command.startswith(self.command_prefix) and self.command_prefix != '/':
+        if self.command_prefix and self.command_prefix != '/' and command.startswith(self.command_prefix):
             command = '/' + command[len(self.command_prefix):].lstrip()
         if not command.startswith('/'):
             command = '/' + command
@@ -148,10 +149,12 @@ class CommandQueryCore:
         try:
             current_config = self.context.get_config(message_event.unified_msg_origin)
             plugin_set = current_config.get('plugin_set', ['*'])
+            raw_disabled = current_config.get('disabled_plugins', [])
         except Exception as e:
             logger.error(f'获取当前会话配置失败: {e}')
             raise
         selected_plugins = None if not isinstance(plugin_set, list) or '*' in plugin_set else {str(plugin_name) for plugin_name in plugin_set}
+        disabled_plugins = {str(p) for p in raw_disabled if p} if isinstance(raw_disabled, list) else set()
         for item in self._iter_command_items(command_items):
             if not item.get('enabled', True):
                 continue
@@ -159,8 +162,12 @@ class CommandQueryCore:
             if module_path not in active_module_paths:
                 continue
             plugin_name = item.get('plugin') or '未知插件'
-            if selected_plugins is not None and (not item.get('reserved', False)) and (plugin_name not in selected_plugins):
-                continue
+            is_reserved = bool(item.get('reserved', False))
+            if not is_reserved:
+                if selected_plugins is not None and plugin_name not in selected_plugins:
+                    continue
+                if plugin_name in disabled_plugins:
+                    continue
             if plugin_name in ['astrbot', 'astrbot-reminder']:
                 continue
             command = item.get('effective_command') or item.get('original_command') or item.get('handler_name') or ''
@@ -173,7 +180,9 @@ class CommandQueryCore:
                 normalized_alias = self._normalize_command(self._compose_alias(parent_signature, str(alias)))
                 if normalized_alias and normalized_alias != primary_command:
                     aliases.append(normalized_alias)
-            commands_dict[primary_command] = {'command': primary_command, 'description': item.get('description') or '无描述', 'plugin': plugin_name, 'plugin_display_name': item.get('plugin_display_name'), 'aliases': sorted(set(aliases)), 'is_admin': item.get('permission') == 'admin', 'command_id': item.get('handler_full_name') or primary_command, 'command_type': item.get('type') or 'command'}
+            perm = str(item.get('permission') or '').lower()
+            entry_key = primary_command if primary_command not in commands_dict else f'{primary_command}#{item.get("handler_full_name") or plugin_name}'
+            commands_dict[entry_key] = {'command': primary_command, 'description': item.get('description') or '无描述', 'plugin': plugin_name, 'plugin_display_name': item.get('plugin_display_name'), 'aliases': sorted(set(aliases)), 'is_admin': perm in {'admin', 'group_admin', 'shared_group_admin'}, 'permission': perm, 'command_id': item.get('handler_full_name') or primary_command, 'command_type': item.get('type') or 'command'}
         logger.info(f'已读取 {len(commands_dict)} 个当前生效指令（别名已聚合）')
         return commands_dict
 
@@ -191,11 +200,13 @@ class CommandQueryCore:
             按匹配优先级排列的指令信息。
         """
         all_commands = await self._get_all_commands(event)
-        keyword_lower = keyword.lower().strip()
-        if self.command_prefix != '/' and keyword_lower.startswith(self.command_prefix):
+        keyword_lower = (keyword or '').lower().strip()
+        if self.command_prefix and self.command_prefix != '/' and keyword_lower.startswith(self.command_prefix.lower()):
             keyword_lower = keyword_lower[len(self.command_prefix):].strip()
         if keyword_lower.startswith('/'):
             keyword_lower = keyword_lower[1:].strip()
+        if not keyword_lower:
+            return []
         results = []
         seen = set()
 
@@ -208,14 +219,15 @@ class CommandQueryCore:
                 cmd_info = {**cmd_info, 'matched_alias': matched_alias}
             results.append(cmd_info)
         exact_match = f'/{keyword_lower}'
-        if exact_match in all_commands:
-            add_result(all_commands[exact_match])
+        for cmd_info in all_commands.values():
+            if cmd_info['command'].lower() == exact_match:
+                add_result(cmd_info)
         for cmd_info in all_commands.values():
             for alias in cmd_info['aliases']:
                 if exact_match == alias.lower():
                     add_result(cmd_info, matched_alias=alias)
-        for cmd_name, cmd_info in all_commands.items():
-            cmd_name_lower = cmd_name.lower()
+        for cmd_info in all_commands.values():
+            cmd_name_lower = cmd_info['command'].lower()
             if keyword_lower in cmd_name_lower:
                 add_result(cmd_info)
                 continue
@@ -233,18 +245,23 @@ class CommandQueryCore:
         if len(results) < limit:
             for cmd_info in all_commands.values():
                 plugin_lower = cmd_info['plugin'].lower()
-                if keyword_lower in plugin_lower:
+                display_lower = str(cmd_info.get('plugin_display_name') or '').lower()
+                if keyword_lower in plugin_lower or (display_lower and keyword_lower in display_lower):
                     add_result(cmd_info)
                 if len(results) >= limit:
                     break
         return results[:limit]
 
     def _find_command(self, all_commands: dict[str, dict], command_name: str) -> dict | None:
-        """按主命令或别名查找，命中别名时仍返回主命令信息。"""
+        """按主命令或别名查找（大小写不敏感），命中别名时仍返回主命令信息。"""
         if command_name in all_commands:
             return all_commands[command_name]
+        target_lower = command_name.lower()
         for cmd_info in all_commands.values():
-            if command_name in cmd_info['aliases']:
+            if cmd_info['command'].lower() == target_lower:
+                return cmd_info
+        for cmd_info in all_commands.values():
+            if any(alias.lower() == target_lower for alias in cmd_info['aliases']):
                 return cmd_info
         return None
 
@@ -266,7 +283,7 @@ class CommandQueryCore:
             用户询问钓鱼指令时，使用 search_command(keyword="钓鱼")。
         """
         try:
-            keyword = kwargs.get('keyword', '')
+            keyword = str(kwargs.get('keyword') or '').strip()
             if not keyword:
                 return json.dumps({'success': False, 'message': '缺少必需参数: keyword', 'results': []}, ensure_ascii=False, indent=2)
             logger.info(f'LLM搜索指令: {keyword}')
@@ -364,18 +381,24 @@ class CommandQueryCore:
             plugin_set = config.get('plugin_set', ['*'])
             if not isinstance(plugin_set, list) or any((not isinstance(name, str) for name in plugin_set)):
                 raise ValueError('当前配置的 plugin_set 无效，无法确认插件状态')
+            raw_disabled = config.get('disabled_plugins', [])
+            disabled_plugins = {str(name) for name in raw_disabled if isinstance(name, str)} if isinstance(raw_disabled, list) else set()
             selected = None if '*' in plugin_set else set(plugin_set)
             plugins = []
             for star in self.context.get_all_stars():
                 name = star.name or star.root_dir_name or '未知插件'
                 globally_enabled = bool(star.activated)
-                selected_in_config = bool(star.reserved or selected is None or name in selected)
+                in_plugin_set = bool(star.reserved or selected is None or name in selected)
+                disabled_in_cfg = (not star.reserved) and (name in disabled_plugins)
+                selected_in_config = in_plugin_set and (not disabled_in_cfg)
                 instance_loaded = star.star_cls is not None
                 if not globally_enabled:
                     status, reason = ('disabled_globally', '插件已被全局禁用')
                 elif not instance_loaded:
                     status, reason = ('instance_unavailable', '运行时插件实例不可用')
-                elif not selected_in_config:
+                elif disabled_in_cfg:
+                    status, reason = ('disabled_in_config', '当前 Bot 配置已禁用此插件')
+                elif not in_plugin_set:
                     status, reason = ('not_selected', '当前 Bot 配置未选择此插件')
                 else:
                     status, reason = ('enabled', '全局启用、实例已加载且当前配置允许')
@@ -384,11 +407,13 @@ class CommandQueryCore:
             failures = getattr(manager, 'failed_plugin_dict', None)
             failure_registry_available = isinstance(failures, dict)
             registered_directories = {item['directory_name'] for item in plugins}
-            for directory, record in (failures or {}).items():
-                if directory in registered_directories:
+            for directory, record in (failures if failure_registry_available else {}).items():
+                if directory in registered_directories or not isinstance(record, dict):
                     continue
                 name = record.get('name') or directory
-                plugins.append({'name': name, 'display_name': record.get('display_name') or name, 'directory_name': directory, 'version': record.get('version'), 'description': (record.get('short_desc') or record.get('desc') or '')[:240], 'globally_enabled': None, 'selected_in_current_config': bool(record.get('reserved') or selected is None or name in selected), 'instance_loaded': False, 'enabled_for_current_bot': False, 'status': 'load_failed', 'reason': '插件加载失败，详细原因请管理员查看后台日志'})
+                in_set = bool(record.get('reserved') or selected is None or name in selected)
+                not_disabled = bool(record.get('reserved') or name not in disabled_plugins)
+                plugins.append({'name': name, 'display_name': record.get('display_name') or name, 'directory_name': directory, 'version': record.get('version'), 'description': (record.get('short_desc') or record.get('desc') or '')[:240], 'globally_enabled': None, 'selected_in_current_config': in_set and not_disabled, 'instance_loaded': False, 'enabled_for_current_bot': False, 'status': 'load_failed', 'reason': '插件加载失败，详细原因请管理员查看后台日志'})
             plugins.sort(key=lambda item: item['name'].casefold())
             total = len(plugins)
             enabled_count = sum((item['enabled_for_current_bot'] for item in plugins))
@@ -447,21 +472,33 @@ class CommandQueryCore:
             用户询问音乐插件的指令时，使用 list_plugin_commands(plugin_name="music")。
         """
         try:
-            plugin_name = kwargs.get('plugin_name', '')
-            logger.info(f'LLM查询插件指令: {plugin_name or '所有插件'}')
+            plugin_name = str(kwargs.get('plugin_name') or '').strip()
+            logger.info(f'LLM查询插件指令: {plugin_name or "所有插件"}')
             all_commands = await self._get_all_commands(event)
             plugins_dict = collections.defaultdict(list)
+            plugin_display_names: dict[str, str] = {}
             for cmd_info in all_commands.values():
-                plugins_dict[cmd_info['plugin']].append(cmd_info)
+                pname = cmd_info['plugin']
+                plugins_dict[pname].append(cmd_info)
+                if cmd_info.get('plugin_display_name'):
+                    plugin_display_names[pname] = str(cmd_info['plugin_display_name'])
             if not plugin_name:
                 plugin_list = sorted(plugins_dict.keys())
                 return json.dumps({'success': True, 'message': f'当前 Bot 配置中有 {len(plugin_list)} 个插件提供生效指令', 'scope': 'current_session_config_command_catalog', 'complete_plugin_inventory': False, 'plugins': plugin_list, 'hint': '此列表不包含无指令插件；完整清单和启用状态请调用 get_plugin_status。指定 plugin_name 可查看指令。'}, ensure_ascii=False, indent=2)
             plugin_name_lower = plugin_name.lower()
             matched_plugin = None
-            for pname in plugins_dict.keys():
-                if plugin_name_lower in pname.lower():
+            # 精确匹配优先（同时比对插件名和显示名），其次子串匹配
+            for pname in sorted(plugins_dict.keys()):
+                dname = plugin_display_names.get(pname, '')
+                if plugin_name_lower == pname.lower() or (dname and plugin_name_lower == dname.lower()):
                     matched_plugin = pname
                     break
+            if not matched_plugin:
+                for pname in sorted(plugins_dict.keys()):
+                    dname = plugin_display_names.get(pname, '')
+                    if plugin_name_lower in pname.lower() or (dname and plugin_name_lower in dname.lower()):
+                        matched_plugin = pname
+                        break
             if not matched_plugin:
                 return json.dumps({'success': False, 'message': f"当前配置的指令目录中未找到 '{plugin_name}'；请用 get_plugin_status 确认插件状态", 'available_plugins': sorted(plugins_dict.keys())}, ensure_ascii=False, indent=2)
             commands = plugins_dict[matched_plugin]

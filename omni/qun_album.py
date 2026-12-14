@@ -10,6 +10,7 @@ import os
 import re
 import time
 import urllib.request
+import weakref
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -323,10 +324,10 @@ class MemeRenderer:
         lv_prefix_font = self._load_font(28, bold=True)
 
         lv_prefix, lv_num = "LV", str(level)
-        p_bbox = lv_prefix_font.getbbox(lv_prefix)
-        n_bbox = lv_num_font.getbbox(lv_num)
-        p_w, p_h = p_bbox[2] - p_bbox[0], p_bbox[3] - p_bbox[1]
-        n_w, n_h = n_bbox[2] - n_bbox[0], n_bbox[3] - n_bbox[1]
+        p_bbox = lv_prefix_font.getbbox(lv_prefix) or (0, 0, 1, 1)
+        n_bbox = lv_num_font.getbbox(lv_num) or (0, 0, 1, 1)
+        p_w, p_h = max(1, p_bbox[2] - p_bbox[0]), max(1, p_bbox[3] - p_bbox[1])
+        n_w, n_h = max(1, n_bbox[2] - n_bbox[0]), max(1, n_bbox[3] - n_bbox[1])
 
         lv_w, lv_h = p_w + n_w + 4, max(p_h, n_h)
         buf = 40
@@ -365,18 +366,19 @@ class MemeRenderer:
         title_img = None
         if final_title:
             t_bbox = label_font.getbbox(final_title)
-            t_w, t_h = t_bbox[2] - t_bbox[0], t_bbox[3] - t_bbox[1]
-            title_img = Image.new("RGBA", (t_w + 20, t_h + 20), (0, 0, 0, 0))
-            if _Pilmoji:
-                _, t_descent = label_font.getmetrics()
-                with _Pilmoji(title_img, source=_EmojiSource, emoji_position_offset=(0, max(1, int(t_descent * 0.6)))) as pilmoji:
-                    pilmoji.text((-t_bbox[0] + 10, -t_bbox[1] + 10), final_title, font=label_font, fill="white")
-            else:
-                ImageDraw.Draw(title_img).text(
-                    (-t_bbox[0] + 10, -t_bbox[1] + 10), final_title, font=label_font, fill="white"
-                )
-            if crop := title_img.getbbox():
-                title_img = title_img.crop(crop)
+            if t_bbox:
+                t_w, t_h = max(1, t_bbox[2] - t_bbox[0]), max(1, t_bbox[3] - t_bbox[1])
+                title_img = Image.new("RGBA", (t_w + 20, t_h + 20), (0, 0, 0, 0))
+                if _Pilmoji:
+                    _, t_descent = label_font.getmetrics()
+                    with _Pilmoji(title_img, source=_EmojiSource, emoji_position_offset=(0, max(1, int(t_descent * 0.6)))) as pilmoji:
+                        pilmoji.text((-t_bbox[0] + 10, -t_bbox[1] + 10), final_title, font=label_font, fill="white")
+                else:
+                    ImageDraw.Draw(title_img).text(
+                        (-t_bbox[0] + 10, -t_bbox[1] + 10), final_title, font=label_font, fill="white"
+                    )
+                if crop := title_img.getbbox():
+                    title_img = title_img.crop(crop)
 
         spacing = int(label_font.getlength(" ") * 1.5)
         content_w = lv_italic.width + (spacing + title_img.width if title_img else 0)
@@ -416,9 +418,9 @@ class MemeRenderer:
         avatar.putalpha(mask)
 
         name_font = self._load_font(35, bold=False)
-        name_bbox = name_font.getbbox(name or " ")
-        name_w = name_bbox[2] - name_bbox[0]
-        name_h = name_bbox[3] - name_bbox[1]
+        name_bbox = name_font.getbbox(name or " ") or (0, 0, 20, 35)
+        name_w = max(1, name_bbox[2] - name_bbox[0])
+        name_h = max(1, name_bbox[3] - name_bbox[1])
 
         badge = self._build_badge(role, title, level) if show_title else None
         bubble_x, badge_x = 165, 195
@@ -653,7 +655,8 @@ async def get_message_history(event: Any, count: int, *, anchored: bool = False)
             return []
 
         previous_size = 0
-        for search_count in (0, *HISTORY_SEARCH_COUNTS) if anchored else HISTORY_SEARCH_COUNTS:
+        search_plan = (0, *HISTORY_SEARCH_COUNTS) if (anchored and reply_msg_id.isdigit()) else HISTORY_SEARCH_COUNTS
+        for search_count in search_plan:
             if search_count == 0:
                 # SnowLuma 每次最多返回 200 条，较早的消息只能以它为锚点往前取；多取一些以跳过非文本消息
                 params = {"message_id": int(reply_msg_id), "count": MAX_STITCH_COUNT * 5, "reverse_order": True}
@@ -661,11 +664,17 @@ async def get_message_history(event: Any, count: int, *, anchored: bool = False)
                 params = {"message_seq": 0, "count": search_count, "reverseOrder": False}
             res = await event.bot.get_group_msg_history(group_id=group_id, **params)
             messages = (res.get("messages") if isinstance(res, dict) else res) or []
-            target_idx = next((i for i, m in enumerate(messages) if str(m.get("message_id")) == reply_msg_id), -1)
+            if not isinstance(messages, list):
+                messages = []
+            target_idx = next((i for i, m in enumerate(messages) if isinstance(m, dict) and str(m.get("message_id")) == reply_msg_id), -1)
             if target_idx == -1:
                 if search_count:
                     # 已覆盖到更早的时间，或协议端不再返回更多消息，继续加大数量也找不到
-                    if len(messages) <= previous_size or (messages[0].get("time") or target_time) < target_time:
+                    if (
+                        not messages
+                        or len(messages) <= previous_size
+                        or ((messages[0].get("time") if isinstance(messages[0], dict) else None) or target_time) < target_time
+                    ):
                         break
                     previous_size = len(messages)
                 continue
@@ -719,16 +728,31 @@ class QunAlbumService:
         self.font_dir = Path(data_dir) / NOTO_FONT_DIR
         self.font_manager = FontManager(self.font_dir)
         self.renderer = MemeRenderer(self.font_dir, fonts_dir or PLUGIN_DIR / "fonts")
-        self._backends: dict[int, str] = {}  # id(client) -> 协议端，多个 QQ 平台各自记录
+        self._backends: weakref.WeakKeyDictionary[Any, str] = weakref.WeakKeyDictionary()
+        self._fallback_backends: dict[int, str] = {}
         self._default_album_cache: dict[str, dict[str, str]] = {}
 
     async def ensure_fonts(self) -> bool:
         return await self.font_manager.ensure_fonts()
 
+    def _get_cached_backend(self, client: Any) -> str | None:
+        try:
+            return self._backends.get(client)
+        except TypeError:
+            return self._fallback_backends.get(id(client))
+
+    def _set_cached_backend(self, client: Any, backend: str) -> None:
+        try:
+            self._backends[client] = backend
+        except TypeError:
+            if len(self._fallback_backends) >= 64:
+                self._fallback_backends.clear()
+            self._fallback_backends[id(client)] = backend
+
     async def detect_backend(self, client: Any) -> str:
         if client is None:
             return "napcat"
-        cached = self._backends.get(id(client))
+        cached = self._get_cached_backend(client)
         if cached:
             return cached
         try:
@@ -742,7 +766,7 @@ class QunAlbumService:
             info = info["data"]
         app_name = info.get("app_name")
         backend = {"LLOneBot": "llbot", "SnowLuma": "snowluma"}.get(app_name, "napcat")
-        self._backends[id(client)] = backend
+        self._set_cached_backend(client, backend)
         logger.debug(f"[群相册] 探测协议端: app_name={app_name or 'unknown'}, backend={backend}")
         return backend
 

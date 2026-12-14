@@ -51,12 +51,17 @@ WHOIS_USAGE = "❌ 请提供需要查询的域名信息。\n\n用法：/查域�
 
 
 def first_arg(message: str, command: str) -> str:
-    match = re.search(rf"^{command}\s+(\S+)", message.strip(), re.IGNORECASE)
+    match = re.search(rf"^{re.escape(command)}\s+(\S+)", message.strip(), re.IGNORECASE)
     return match.group(1) if match else ""
 
 
 async def _get(url: str):
-    async with httpx.AsyncClient(headers=HEADERS, timeout=HTTP_TIMEOUT, trust_env=USE_SYSTEM_PROXY) as client:
+    async with httpx.AsyncClient(
+        headers=HEADERS,
+        timeout=HTTP_TIMEOUT,
+        trust_env=USE_SYSTEM_PROXY,
+        follow_redirects=True,
+    ) as client:
         return await client.get(url)
 
 
@@ -73,8 +78,12 @@ async def fetch_ip_info(ip: str) -> str:
                 continue
             response.raise_for_status()
             data = response.json()
+            if not isinstance(data, dict):
+                continue
             if api["type"] == "primary":
-                if data.get("status") == "success" or "query" in data:
+                if data.get("status") == "fail":
+                    continue
+                if data.get("status") == "success" or ("status" not in data and "query" in data):
                     return format_primary_res(data)
             elif not data.get("error"):
                 return format_backup_res(data)
@@ -131,6 +140,17 @@ async def fetch_whois_info(domain: str) -> str:
 
 # ---------------------------------------------------------------- 输出格式
 
+def _format_coords(lat_raw: Any, lon_raw: Any) -> str:
+    try:
+        lat = float(lat_raw)
+        lon = float(lon_raw)
+    except (TypeError, ValueError):
+        return "未知"
+    lat_dir = "北纬" if lat >= 0 else "南纬"
+    lon_dir = "东经" if lon >= 0 else "西经"
+    return f"{lat_dir}{abs(lat)}°, {lon_dir}{abs(lon)}°"
+
+
 def format_primary_res(data: dict) -> str:
     """格式化主接口（ip-api.com / 镜像）返回的数据"""
 
@@ -146,12 +166,7 @@ def format_primary_res(data: dict) -> str:
         ip_tags.append("这个IP可能是数据中心/机房IP")
 
     tag_str = "\n".join(ip_tags) if ip_tags else "这个IP可能是家庭宽带或者其他IP"
-
-    lat = data.get("lat", 0)
-    lon = data.get("lon", 0)
-
-    lat_dir = "北纬" if lat >= 0 else "南纬"
-    lon_dir = "东经" if lon >= 0 else "西经"
+    coords = _format_coords(data.get("lat"), data.get("lon"))
 
     return (
         f"IP 查询结果 (主用源：ip-api.com):\n"
@@ -164,7 +179,7 @@ def format_primary_res(data: dict) -> str:
         f"时区: {data.get('timezone')}\n"
         f"组织: {data.get('org')}\n"
         f"AS号: {data.get('as')}\n"
-        f"坐标: {lat_dir}{abs(lat)}°, {lon_dir}{abs(lon)}°\n"
+        f"坐标: {coords}\n"
         f"{tag_str}\n"
         f"------------------"
     )
@@ -173,11 +188,7 @@ def format_primary_res(data: dict) -> str:
 def format_backup_res(data: dict) -> str:
     """格式化备用接口（ipapi.co）返回的数据"""
 
-    latitude = data.get("latitude", 0)
-    longitude = data.get("longitude", 0)
-
-    lat_dir = "北纬" if latitude >= 0 else "南纬"
-    lon_dir = "东经" if longitude >= 0 else "西经"
+    coords = _format_coords(data.get("latitude"), data.get("longitude"))
 
     return (
         f"IP 查询结果 (备用源：ipapi.co):\n"
@@ -190,7 +201,7 @@ def format_backup_res(data: dict) -> str:
         f"时区: {data.get('timezone')}\n"
         f"组织: {data.get('org')}\n"
         f"AS号: {data.get('asn')}\n"
-        f"坐标: {lat_dir}{abs(latitude)}°, {lon_dir}{abs(longitude)}°\n"
+        f"坐标: {coords}\n"
         f"该源不支持查看IP类型\n"
         f"------------------"
     )
@@ -276,23 +287,26 @@ def _format_status(value: Any) -> str:
 
 def format_primary_whois(data: dict[str, Any]) -> str:
     """格式化 who-dat.as93.net 返回的 WHOIS 数据。"""
-    registrar = data.get("registrar") or {}
-    dates = data.get("dates") or {}
-    contacts = data.get("contacts") or {}
-    registrant = contacts.get("registrant") or {}
-    meta = data.get("meta") or {}
-    nameservers = data.get("nameservers") or []
+    registrar = data.get("registrar") if isinstance(data.get("registrar"), dict) else {}
+    dates = data.get("dates") if isinstance(data.get("dates"), dict) else {}
+    contacts = data.get("contacts") if isinstance(data.get("contacts"), dict) else {}
+    registrant = contacts.get("registrant") if isinstance(contacts.get("registrant"), dict) else {}
+    meta = data.get("meta") if isinstance(data.get("meta"), dict) else {}
+    raw_nameservers = data.get("nameservers")
+    nameservers = raw_nameservers if isinstance(raw_nameservers, list) else []
 
     nameserver_lines = []
     for nameserver in nameservers:
-        nameserver = nameserver if isinstance(nameserver, dict) else {}
-        nameserver_lines.extend(
-            (
-                f"  名称: {_field(nameserver, 'name')}",
-                f"  IPv4: {_field(nameserver, 'ipv4')}",
-                f"  IPv6: {_field(nameserver, 'ipv6')}",
+        if isinstance(nameserver, str):
+            nameserver_lines.append(f"  名称: {_display(nameserver)}")
+        elif isinstance(nameserver, dict):
+            nameserver_lines.extend(
+                (
+                    f"  名称: {_field(nameserver, 'name')}",
+                    f"  IPv4: {_field(nameserver, 'ipv4')}",
+                    f"  IPv6: {_field(nameserver, 'ipv6')}",
+                )
             )
-        )
     nameserver_text = "\n".join(nameserver_lines) if nameserver_lines else "  null"
 
     return (

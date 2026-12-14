@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import random
 import re
 import time
@@ -53,27 +54,33 @@ class Sensoji:
     @staticmethod
     def _load(path: Path) -> dict:
         try:
-            return json.loads(path.read_text(encoding="utf-8"))
+            data = json.loads(path.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
         except (OSError, ValueError):
             return {}
 
     @staticmethod
     def _save(path: Path, data: dict) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp = path.with_suffix(f"{path.suffix}.{uuid.uuid4().hex[:8]}.tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, path)
 
     # ---- 签文
     def today_result(self, user_id: str) -> str | None:
         record = self._load(self.results_file).get(str(user_id))
-        return record["result"] if record and record.get("date") == str(date.today()) else None
+        if isinstance(record, dict) and record.get("date") == str(date.today()):
+            res = record.get("result")
+            return res if isinstance(res, str) and res else None
+        return None
 
     def draw(self, user_id: str, force_new: bool = False) -> str:
         """当天已抽过则返回原结果；force_new 时重新抽（转运）。"""
         user_id, today = str(user_id), str(date.today())
         results = self._load(self.results_file)
         record = results.get(user_id)
-        if record and record.get("date") != today:
-            results.pop(user_id)
+        if not isinstance(record, dict) or record.get("date") != today or not isinstance(record.get("result"), str):
+            results.pop(user_id, None)
             record = None
         if record is None or force_new:
             record = {"date": today, "result": fortune_message(random.choice(sensoji_results))}
@@ -86,14 +93,19 @@ class Sensoji:
         user_id, today = str(user_id), str(date.today())
         counts = self._load(self.counts_file)
         entry = counts.get(user_id)
-        if not entry or entry.get("date") != today:
+        if not isinstance(entry, dict) or entry.get("date") != today:
             entry = {"date": today, "count": 0}
-        if max_times > 0 and entry["count"] >= max_times:
-            return "limit", None, entry["count"]
+        try:
+            used = max(0, int(entry.get("count") or 0))
+        except (TypeError, ValueError):
+            used = 0
+        entry["count"] = used
+        if max_times > 0 and used >= max_times:
+            return "limit", None, used
         had_today = self.today_result(user_id) is not None
         result = self.draw(user_id, force_new=had_today)
         if had_today:
-            entry["count"] += 1
+            entry["count"] = used + 1
             counts[user_id] = entry
             self._save(self.counts_file, counts)
         return "ok", result, entry["count"]
@@ -156,10 +168,34 @@ def render_fortune(data: dict, font_dir: Path, output_dir: Path) -> str:
             segments.append(buffer)
         return segments
 
-    def calculate_layout(segments: list) -> tuple:
-        """混合布局计算（竖排+横排）"""
+    def _char_width(ch: str) -> float:
+        try:
+            return float(h_content_font.getlength(ch))
+        except Exception:
+            bbox = h_content_font.getbbox(ch)
+            return float(bbox[2] - bbox[0]) if bbox else 0.0
+
+    def _wrap_horizontal(text_seg: str, available_width: int) -> list[str]:
+        lines = []
+        current_line = []
+        current_width = 0.0
+        for char in text_seg:
+            char_width = _char_width(char)
+            if current_line and current_width + char_width > available_width:
+                lines.append("".join(current_line))
+                current_line = [char]
+                current_width = char_width
+            else:
+                current_line.append(char)
+                current_width += char_width
+        if current_line:
+            lines.append("".join(current_line))
+        return lines
+
+    def calculate_layout(segments: list, title_height: int) -> tuple:
+        """混合布局计算（竖排+横排），与实际绘制高度保持一致避免截断。"""
         layout_data = []
-        total_height = padding + 120
+        total_height = padding + title_height + 140
         right_margin = 80
         left_margin = 80
         first_vertical = True
@@ -169,102 +205,57 @@ def render_fortune(data: dict, font_dir: Path, output_dir: Path) -> str:
                 continue
 
             seg = seg.replace('\u200b', '').replace('\ufeff', '')
-
             is_horizontal = any(seg.startswith(f"◆{m}") for m in ["解析：", "建议：", "运势细节："])
 
-            if is_horizontal:
-                # seg = seg.lstrip("◆")
-                available_width = img_width - right_margin - left_margin
-
-                lines = []
-                current_line = []
-                current_width = 0
-                for char in seg:
-                    bbox = h_content_font.getbbox(char)
-                    char_width = bbox[2] - bbox[0]
-                    if current_width + char_width > available_width:
-                        lines.append("".join(current_line))
-                        current_line = [char]
-                        current_width = char_width
-                    else:
-                        current_line.append(char)
-                        current_width += char_width
-                if current_line:
-                    lines.append("".join(current_line))
-
-                line_height = 45
-                seg_height = len(lines) * line_height + 50
-
-                layout_data.append({
-                    "type": "horizontal",
-                    "content": lines,
-                    "height": seg_height,
-                    "line_height": line_height
-                })
-                total_height += seg_height
-            else:
-                if first_vertical and "　" in seg and " 诗文：" in seg and "；" in seg:
+            if not is_horizontal and first_vertical and "诗文：" in seg:
+                parts = seg.split("诗文：", 1)
+                fortune_info = parts[0].strip()
+                poem_raw = parts[1].strip()
+                poem_parts = None
+                if "；" in poem_raw:
+                    p1, p2 = poem_raw.split("；", 1)
+                    poem_parts = (p1 + "；", p2.strip())
+                elif "。" in poem_raw:
+                    p1, p2 = poem_raw.split("。", 1)
+                    if p2.strip():
+                        poem_parts = (p1 + "。", p2.strip())
+                if fortune_info and poem_parts and poem_parts[1]:
                     first_vertical = False
-                    parts = seg.split(" 诗文：", 1)
-                    fortune_info = parts[0]
-                    poem_parts = parts[1].split("；", 1)
-                    if len(poem_parts) == 2:
-                        line1 = poem_parts[0] + '；'
-                        line2 = poem_parts[1]
-
-                        col1 = [char for char in fortune_info]
-                        col2 = [char for char in "诗文："]
-                        col3 = [char for char in line1]
-                        col4 = [char for char in line2]
-
-                        max_len = max(len(col1), len(col2), len(col3), len(col4))
-                        seg_height = max_len * 45 + 40  # Using line_height and section_spacing
-
-                        layout_data.append({
-                            "type": "vertical",
-                            "columns": [col1, col3, col4],
-                            "height": seg_height,
-                            "col_width": 60,  # Adjust as needed
-                            "line_height": 45
-                        })
-                        total_height += seg_height
-                        continue  # Skip the old vertical logic
-                else:
-                    # 默认采用横排格式
-                    available_width = img_width - right_margin - left_margin
-
-                    lines = []
-                    current_line = []
-                    current_width = 0
-                    for char in seg:
-                        bbox = h_content_font.getbbox(char)
-                        char_width = bbox[2] - bbox[0]
-                        if current_width + char_width > available_width:
-                            lines.append("".join(current_line))
-                            current_line = [char]
-                            current_width = char_width
-                        else:
-                            current_line.append(char)
-                            current_width += char_width
-                    if current_line:
-                        lines.append("".join(current_line))
-
+                    col1 = list(fortune_info)
+                    col3 = list(poem_parts[0])
+                    col4 = list(poem_parts[1])
                     line_height = 45
-                    seg_height = len(lines) * line_height + 50
-
+                    seg_height = int(max(len(col1) * line_height * 1.6, len(col3) * line_height, len(col4) * line_height)) + 40
                     layout_data.append({
-                        "type": "horizontal",
-                        "content": lines,
+                        "type": "vertical",
+                        "columns": [col1, col3, col4],
                         "height": seg_height,
-                        "line_height": line_height
+                        "col_width": 60,
+                        "line_height": line_height,
                     })
                     total_height += seg_height
+                    continue
 
-        return layout_data, total_height + 300, right_margin
+            available_width = img_width - right_margin - left_margin
+            lines = _wrap_horizontal(seg, available_width)
+            line_height = 45
+            seg_height = 30 + len(lines) * line_height + 50
+            layout_data.append({
+                "type": "horizontal",
+                "content": lines,
+                "height": seg_height,
+                "line_height": line_height,
+            })
+            total_height += seg_height
+
+        return layout_data, int(total_height) + 220, right_margin
 
     # 创建画布
-    segments = smart_segment(data.get("message"))
-    layout_data, total_height, right_margin = calculate_layout(segments)
+    title = str(data.get("title") or "")
+    tmp_draw = ImageDraw.Draw(ImageNew("RGB", (10, 10)))
+    title_bbox = tmp_draw.textbbox((0, 0), title, font=title_font) if title else (0, 0, 0, 84)
+    segments = smart_segment(str(data.get("message") or ""))
+    layout_data, total_height, right_margin = calculate_layout(segments, title_bbox[3])
 
     img = ImageNew("RGB", (img_width, total_height), colors["background"])
     draw = ImageDraw.Draw(img)
@@ -282,9 +273,7 @@ def render_fortune(data: dict, font_dir: Path, output_dir: Path) -> str:
     )
 
     # 绘制标题
-    title = data.get("title")
-    title_bbox = draw.textbbox((0, 0), title, font=title_font)
-    title_x = (img_width - title_bbox[2]) // 2
+    title_x = (img_width - (title_bbox[2] - title_bbox[0])) // 2
     draw.text((title_x, padding + 20), title, fill=colors["title"], font=title_font)
 
     # 混合排版逻辑

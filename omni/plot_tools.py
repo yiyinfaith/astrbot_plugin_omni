@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 import re
 
 PLOT_2D_TYPES = ("function", "implicit", "polar", "parametric", "vector_field")
@@ -39,7 +40,9 @@ def split_exprs(text: str) -> list[str]:
         elif ch in ")]":
             depth -= 1
         if ch == "," and depth == 0:
-            parts.append(buf.strip())
+            part = buf.strip()
+            if part:
+                parts.append(part)
             buf = ""
         else:
             buf += ch
@@ -147,6 +150,8 @@ async def plot_vectors(core, event, kind, vectors, scalar, title, xlabel, ylabel
             k = float(scalar if scalar not in (None, "") else 2.0)
         except (TypeError, ValueError):
             return "❌ 数乘系数 scalar 必须是数字。"
+        if not math.isfinite(k):
+            return "❌ 数乘系数 scalar 必须是有限数字。"
         return await core.tool_plot_vector_scaling(event, vector=vectors, scalar=k, **common)
     if kind == "basis":
         return await core.tool_plot_basis_transform(event, new_basis=vectors, **common)

@@ -637,7 +637,7 @@
         "description": "信息脱敏",
         "type": "bool",
         "default": true,
-        "hint": "对公开资料中的 11 位手机号进行打码脱敏"
+        "hint": "对公开资料中用户主动填写的完整 11 位手机号打码脱敏（腾讯/协议端原生返回已打码的如 135******67 不受此开关控制）"
       }
     }
   },
@@ -755,7 +755,7 @@
         "description": "启用",
         "type": "bool",
         "default": true,
-        "hint": "`/状态`（别名 `/状态查询`），渲染 CPU、内存、磁盘、网络与运行状态图片"
+        "hint": "`/status`，渲染 CPU、内存、磁盘、网络与运行状态图片"
       },
       "is_use_default": {
         "description": "使用默认背景图",

@@ -47,26 +47,55 @@ _CMPOPS = {
 }
 
 
-MAX_DIGITS = 10000
+MAX_DIGITS = 4000
+MAX_FRACTION_BITS = 15000
 
 
 def _pow_digits(base, exponent) -> float:
-    """估算乘方结果的位数，防止 (9**1000)**1000 这类算式算到卡死。"""
+    """估算乘方结果的位数，防止 (9**1000)**1000 或接近 1 的大分数卡死主线程。"""
     try:
-        base = abs(Fraction(base))
-        if base in (0, 1):
+        exp = abs(float(exponent))
+        if not math.isfinite(exp):
+            return float("inf")
+        if exp == 0:
+            return 1.0
+        base_f = abs(Fraction(base))
+        if base_f in (0, 1):
             return 0.0
-        size = abs(math.log10(base.numerator) - math.log10(base.denominator))
-        return size * abs(float(exponent))
+        bits = max(base_f.numerator.bit_length(), base_f.denominator.bit_length())
+        return bits * math.log10(2) * exp
     except (TypeError, ValueError, OverflowError):
-        return 0.0
+        return float("inf")
+
+
+def _check_value(val):
+    if isinstance(val, complex):
+        raise ValueError("不支持复数运算")
+    if isinstance(val, Fraction):
+        if max(val.numerator.bit_length(), val.denominator.bit_length()) > MAX_FRACTION_BITS:
+            raise ValueError("结果太大")
+    return val
+
+
+def _safe_pow(left, right):
+    if isinstance(right, complex) or isinstance(left, complex):
+        raise ValueError("不支持复数运算")
+    if abs(right) > 1000:
+        raise ValueError("指数太大")
+    if _pow_digits(left, right) > MAX_DIGITS:
+        raise ValueError("结果太大")
+    if isinstance(right, Fraction) and right.denominator != 1:
+        left, right = float(left), float(right)
+    return _check_value(operator.pow(left, right))
 
 
 def _eval(node):
     if isinstance(node, ast.Expression):
         return _eval(node.body)
     if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
-        return Fraction(str(node.value)) if isinstance(node.value, float) else Fraction(node.value)
+        if isinstance(node.value, float) and not math.isfinite(node.value):
+            raise ValueError("数值不是有限数")
+        return _check_value(Fraction(str(node.value)) if isinstance(node.value, float) else Fraction(node.value))
     if isinstance(node, ast.Name) and node.id in _CONSTS:
         return _CONSTS[node.id]
     if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
@@ -74,13 +103,9 @@ def _eval(node):
         return value if isinstance(node.op, ast.UAdd) else -value
     if isinstance(node, ast.BinOp) and type(node.op) in _BINOPS:
         left, right = _eval(node.left), _eval(node.right)
-        if isinstance(node.op, ast.Pow) and abs(right) > 1000:
-            raise ValueError("指数太大")
-        if isinstance(node.op, ast.Pow) and _pow_digits(left, right) > MAX_DIGITS:
-            raise ValueError("结果太大")
-        if isinstance(node.op, ast.Pow) and isinstance(right, Fraction) and right.denominator != 1:
-            left, right = float(left), float(right)
-        return _BINOPS[type(node.op)](left, right)
+        if isinstance(node.op, ast.Pow):
+            return _safe_pow(left, right)
+        return _check_value(_BINOPS[type(node.op)](left, right))
     if isinstance(node, ast.Compare) and all(type(op) in _CMPOPS for op in node.ops):
         left = _eval(node.left)
         for op, comp in zip(node.ops, node.comparators):
@@ -94,17 +119,31 @@ def _eval(node):
         and node.func.id in _FUNCS and not node.keywords
     ):
         args = [_eval(a) for a in node.args]
-        if node.func.id in ("abs", "min", "max"):
-            return _FUNCS[node.func.id](*args)
-        if node.func.id == "round":
-            return Fraction(round(float(args[0]), int(args[1]) if len(args) > 1 else 0))
-        return _FUNCS[node.func.id](*[float(a) for a in args])
+        fn = node.func.id
+        if fn in ("abs", "min", "max"):
+            return _check_value(_FUNCS[fn](*args))
+        if fn == "pow":
+            if len(args) != 2:
+                raise ValueError("pow 需要 2 个参数")
+            return _safe_pow(args[0], args[1])
+        if fn == "round":
+            if not (1 <= len(args) <= 2):
+                raise ValueError("round 需要 1 或 2 个参数")
+            ndigits = int(args[1]) if len(args) > 1 else 0
+            if abs(ndigits) > 100:
+                raise ValueError("round 小数位数超出范围")
+            if isinstance(args[0], Fraction):
+                return _check_value(Fraction(round(args[0], ndigits)))
+            return _check_value(Fraction(str(round(float(args[0]), ndigits))))
+        return _check_value(_FUNCS[fn](*[float(a) for a in args]))
     raise ValueError("只支持数字、+ - * / // % **、括号、比较和常用数学函数")
 
 
 def _fmt(value) -> str:
     if isinstance(value, bool):
         return "成立" if value else "不成立"
+    if isinstance(value, complex):
+        raise ValueError("不支持复数结果")
     if isinstance(value, Fraction):
         if value.denominator == 1:
             digits = str(abs(value.numerator))
@@ -117,7 +156,7 @@ def _fmt(value) -> str:
         except OverflowError:
             raise ValueError("结果太大") from None
     if isinstance(value, float):
-        if value != value or value in (float("inf"), float("-inf")):
+        if not math.isfinite(value):
             raise ValueError("结果不是有限数")
         text = f"{value:.10g}"
         return text
@@ -137,5 +176,5 @@ def calculate(expression: str) -> str:
         return f"{PREFIX}{_fmt(result)}。"
     except ZeroDivisionError:
         return f"{PREFIX}除数不能为 0，这道题没有结果。"
-    except (ValueError, TypeError, SyntaxError, OverflowError) as exc:
+    except (ValueError, TypeError, SyntaxError, OverflowError, RecursionError) as exc:
         return f"{PREFIX}无法计算「{expression}」：{exc}"

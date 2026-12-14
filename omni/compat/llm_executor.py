@@ -36,9 +36,14 @@ from astrbot.core.star.filter.platform_adapter_type import PlatformAdapterTypeFi
 
 from astrbot.core.star.star_handler import StarHandlerMetadata, star_handlers_registry
 
+from ..browser import is_public_url
+
 QQ_OFFICIAL_PLATFORMS = frozenset({'qq_official', 'qq_official_webhook'})
 
 QQ_OFFICIAL_TEXT_LIMIT = 3900
+_UNSET = object()
+_AT_PLACEHOLDER_RE = re.compile(r'(?<!\S)@(\d+)(?!\S)')
+_STOP_ATTRS = ('_is_stopped', '_force_stopped', '_has_send_oper', 'should_call_llm')
 
 class BotIdentityEventWrapper:
     """
@@ -150,7 +155,9 @@ class LLMExecutorCore:
         self.context = context
         self.config = config or {}
         self._handler_cache: dict[str, dict] = {}
+        self._handler_candidates: dict[str, list[dict]] = {}
         self._alias_to_command: dict[str, str] = {}
+        self._alias_to_commands: dict[str, list[str]] = {}
         self.enabled = self.config.get('enabled', True)
         self.whitelist: list[str] = self.config.get('whitelist', [])
         self.blacklist: list[str] = self.config.get('blacklist', [])
@@ -183,7 +190,9 @@ class LLMExecutorCore:
     def _build_handler_cache(self):
         """构建指令名到处理器的映射 - 优化版 O(N+M)"""
         self._handler_cache.clear()
+        self._handler_candidates.clear()
         self._alias_to_command.clear()
+        self._alias_to_commands.clear()
         try:
             all_stars = self.context.get_all_stars()
             all_stars = [star for star in all_stars if star.activated]
@@ -213,7 +222,7 @@ class LLMExecutorCore:
             command_name = None
             aliases = []
             description = handler.desc or '无描述'
-            is_admin_command = False
+            permission_type = PermissionType.MEMBER
             for filter_ in handler.event_filters:
                 if isinstance(filter_, CommandFilter):
                     complete_names = filter_.get_complete_command_names()
@@ -224,45 +233,87 @@ class LLMExecutorCore:
                         command_name = filter_.command_name
                         aliases = list(filter_.alias) if getattr(filter_, 'alias', None) else []
                 elif isinstance(filter_, CommandGroupFilter):
-                    command_name = filter_.group_name
-                    aliases = list(filter_.alias) if getattr(filter_, 'alias', None) else []
+                    get_names = getattr(filter_, 'get_complete_command_names', None)
+                    complete_names = get_names() if callable(get_names) else []
+                    if complete_names:
+                        command_name = complete_names[0]
+                        aliases = complete_names[1:]
+                    else:
+                        command_name = filter_.group_name
+                        aliases = list(filter_.alias) if getattr(filter_, 'alias', None) else []
                 elif isinstance(filter_, PermissionTypeFilter):
-                    is_admin_command = filter_.permission_type == PermissionType.ADMIN
+                    permission_type = filter_.permission_type
             if command_name:
                 command_name = command_name.lstrip('/')
-                aliases = [alias.lstrip('/') for alias in aliases]
-                handler_info = {'command': command_name, 'description': description, 'plugin': plugin_name, 'aliases': aliases, 'is_admin': is_admin_command, 'handler': handler, 'module_path': handler.handler_module_path, 'reserved': bool(getattr(star, 'reserved', False)), 'support_platforms': list(getattr(star, 'support_platforms', []) or [])}
+                aliases = [alias.lstrip('/') for alias in aliases if alias]
+                is_admin_command = permission_type != PermissionType.MEMBER
+                handler_info = {
+                    'command': command_name,
+                    'description': description,
+                    'plugin': plugin_name,
+                    'aliases': aliases,
+                    'is_admin': is_admin_command,
+                    'permission_type': permission_type,
+                    'handler': handler,
+                    'module_path': handler.handler_module_path,
+                    'reserved': bool(getattr(star, 'reserved', False)),
+                    'support_platforms': list(getattr(star, 'support_platforms', []) or []),
+                }
+                self._handler_candidates.setdefault(command_name, []).append(handler_info)
                 self._handler_cache[command_name] = handler_info
                 for alias in aliases:
                     self._alias_to_command[alias] = command_name
+                    cmds = self._alias_to_commands.setdefault(alias, [])
+                    if command_name not in cmds:
+                        cmds.append(command_name)
 
-    def _can_execute(self, command: str, event: AstrMessageEvent, as_bot: bool=False) -> tuple[bool, str]:
-        """
-        检查是否可以执行指令
+    @staticmethod
+    def _normalize_cmd_list(items: list[str] | None) -> set[str]:
+        return {str(item).strip().lstrip('/~～') for item in (items or []) if str(item).strip()}
 
-        Args:
-            command: 指令名（不含前缀）
-            event: 消息事件
-
-        Returns:
-            (是否可执行, 原因)
-        """
-        if not self.enabled:
-            return (False, 'LLM指令执行器已禁用')
+    def _get_candidates(self, command: str) -> list[dict]:
         command = command.lstrip('/~～')
-        actual_command = self._alias_to_command.get(command, command)
-        if actual_command not in self._handler_cache:
-            return (False, f'未找到指令: {command}')
-        handler_info = self._handler_cache[actual_command]
+        candidates: list[dict] = []
+        seen_ids: set[int] = set()
+        names = [command]
+        for mapped in self._alias_to_commands.get(command, []):
+            if mapped not in names:
+                names.append(mapped)
+        single_mapped = self._alias_to_command.get(command)
+        if single_mapped and single_mapped not in names:
+            names.append(single_mapped)
+        for name in names:
+            for info in self._handler_candidates.get(name, []):
+                if id(info) not in seen_ids:
+                    seen_ids.add(id(info))
+                    candidates.append(info)
+            fallback = self._handler_cache.get(name)
+            if fallback is not None and id(fallback) not in seen_ids:
+                seen_ids.add(id(fallback))
+                candidates.append(fallback)
+        return candidates
+
+    def _check_handler_info(self, command: str, handler_info: dict, event: AstrMessageEvent, as_bot: bool=False) -> tuple[bool, str]:
+        actual_command = handler_info['command']
+        all_names = {command, actual_command} | {a.lstrip('/~～') for a in (handler_info.get('aliases') or [])}
+        blacklist = self._normalize_cmd_list(self.blacklist)
+        if blacklist and (all_names & blacklist):
+            return (False, f'指令 {command} 在黑名单中')
+        whitelist = self._normalize_cmd_list(self.whitelist)
+        if whitelist and not (all_names & whitelist):
+            return (False, f'指令 {command} 不在白名单中')
         enabled_plugins = getattr(event, 'plugins_name', None)
         if enabled_plugins is not None and (not handler_info.get('reserved', False)) and (handler_info['plugin'] not in enabled_plugins):
             return (False, f'指令 {command} 所属插件未在当前 Bot 配置中启用')
+        cfg = self._get_astrbot_config(event)
+        disabled_plugins = {str(p) for p in (cfg.get('disabled_plugins', []) if hasattr(cfg, 'get') else []) if p}
+        if not handler_info.get('reserved', False) and handler_info['plugin'] in disabled_plugins:
+            return (False, f'指令 {command} 所属插件已在当前 Bot 配置中禁用')
         platform_name = event.get_platform_name()
         support_platforms = handler_info.get('support_platforms', [])
         # support_platforms 只是市场声明，WebChat 是内置调试入口，不在声明范围里，任何插件的指令都能用
         if support_platforms and platform_name != 'webchat' and platform_name not in support_platforms:
             return (False, f'指令 {command} 不兼容当前平台 {platform_name}')
-        cfg = self._get_astrbot_config(event)
         for filter_ in handler_info['handler'].event_filters:
             if isinstance(filter_, (PlatformAdapterTypeFilter, EventMessageTypeFilter)):
                 try:
@@ -272,23 +323,55 @@ class LLMExecutorCore:
                     return (False, f'无法确认指令 {command} 是否兼容当前平台')
                 if not filter_passed:
                     return (False, f'指令 {command} 不适用于当前平台或会话类型')
-        if self.whitelist:
-            if actual_command not in self.whitelist and command not in self.whitelist:
-                return (False, f'指令 {command} 不在白名单中')
-        if self.blacklist:
-            if actual_command in self.blacklist or command in self.blacklist:
-                return (False, f'指令 {command} 在黑名单中')
-        if handler_info.get('is_admin', False):
+        perm_type = handler_info.get('permission_type')
+        is_privileged = handler_info.get('is_admin', False) or (perm_type is not None and perm_type != PermissionType.MEMBER)
+        if is_privileged:
             user_id = str(event.get_sender_id())
-            if callable(getattr(event, 'is_admin', None)) and event.is_admin():
-                return (True, '可以执行（当前会话框架管理员）')
-            if user_id in self.admin_users:
-                return (True, '可以执行（管理员用户）')
-            if as_bot and self._is_bot_framework_admin(event, self._resolve_bot_user_id(event)):
-                return (True, '可以执行（Bot框架管理员身份）')
-            if not self.allow_admin_commands:
-                return (False, f'指令 {command} 需要管理员权限，你不在管理员列表中')
+            if perm_type is None or perm_type == PermissionType.ADMIN:
+                if callable(getattr(event, 'is_admin', None)) and event.is_admin():
+                    return (True, '可以执行（当前会话框架管理员）')
+                if user_id in {str(u) for u in self.admin_users}:
+                    return (True, '可以执行（管理员用户）')
+                if as_bot and self._is_bot_framework_admin(event, self._resolve_bot_user_id(event)):
+                    return (True, '可以执行（Bot框架管理员身份）')
+                if not self.allow_admin_commands:
+                    return (False, f'指令 {command} 需要管理员权限，你不在管理员列表中')
+            else:
+                # GROUP_ADMIN / SHARED_GROUP_ADMIN 等权限类型不能经 as_bot 越权绕过
+                if callable(getattr(event, 'is_admin', None)) and event.is_admin():
+                    return (True, '可以执行（当前会话框架管理员）')
+                if user_id in {str(u) for u in self.admin_users}:
+                    return (True, '可以执行（管理员用户）')
+                for filter_ in handler_info['handler'].event_filters:
+                    if isinstance(filter_, PermissionTypeFilter):
+                        try:
+                            if filter_.filter(event, cfg):
+                                return (True, '可以执行（满足群管理员权限）')
+                        except Exception:
+                            pass
+                if not self.allow_admin_commands:
+                    return (False, f'指令 {command} 需要群管理或管理员权限')
         return (True, '可以执行')
+
+    def _select_handler_info(self, command: str, event: AstrMessageEvent, as_bot: bool=False) -> tuple[dict | None, str]:
+        if not self.enabled:
+            return (None, 'LLM指令执行器已禁用')
+        command = command.lstrip('/~～')
+        candidates = self._get_candidates(command)
+        if not candidates:
+            return (None, f'未找到指令: {command}')
+        last_reason = f'未找到可用指令: {command}'
+        for info in candidates:
+            ok, reason = self._check_handler_info(command, info, event, as_bot=as_bot)
+            if ok:
+                return (info, reason)
+            last_reason = reason
+        return (None, last_reason)
+
+    def _can_execute(self, command: str, event: AstrMessageEvent, as_bot: bool=False) -> tuple[bool, str]:
+        """检查是否可以执行指令。"""
+        info, reason = self._select_handler_info(command, event, as_bot=as_bot)
+        return (info is not None, reason)
 
     def _get_plugin_instance(self, module_path: str) -> Star | None:
         """
@@ -389,7 +472,7 @@ class LLMExecutorCore:
     def _is_configured_admin(self, event: AstrMessageEvent) -> bool:
         user_id = str(event.get_sender_id())
         is_framework_admin = callable(getattr(event, 'is_admin', None)) and event.is_admin()
-        return is_framework_admin or user_id in self.admin_users or self.allow_admin_commands
+        return is_framework_admin or user_id in {str(u) for u in self.admin_users} or self.allow_admin_commands
 
     def _is_bot_framework_admin(self, event: AstrMessageEvent, bot_user_id: str | None=None) -> bool:
         """Check whether the synthetic Bot identity is a profile administrator.
@@ -410,7 +493,28 @@ class LLMExecutorCore:
         message_obj = getattr(event, 'message_obj', None)
         sender = getattr(message_obj, 'sender', None) if message_obj else None
         raw_message = getattr(message_obj, 'raw_message', None) if message_obj else None
-        return {'message_str': event.message_str, 'message_obj': message_obj, 'message_obj_message': copy.copy(getattr(message_obj, 'message', None)) if message_obj else None, 'message_obj_message_str': getattr(message_obj, 'message_str', None) if message_obj else None, 'sender': sender, 'sender_state': copy.copy(getattr(sender, '__dict__', {})) if sender else None, 'raw_message': raw_message, 'raw_message_state': copy.deepcopy(raw_message) if isinstance(raw_message, dict) else None, 'is_wake': getattr(event, 'is_wake', None), 'is_at_or_wake_command': getattr(event, 'is_at_or_wake_command', None), 'role': getattr(event, 'role', None)}
+        sender_dict = getattr(sender, '__dict__', None) if sender is not None else None
+        raw_message_state = None
+        if isinstance(raw_message, dict):
+            try:
+                raw_message_state = copy.deepcopy(raw_message)
+            except Exception:
+                raw_message_state = copy.copy(raw_message)
+        stop_states = {attr: getattr(event, attr) for attr in _STOP_ATTRS if hasattr(event, attr)}
+        return {
+            'message_str': event.message_str,
+            'message_obj': message_obj,
+            'message_obj_message': copy.copy(getattr(message_obj, 'message', None)) if message_obj else None,
+            'message_obj_message_str': getattr(message_obj, 'message_str', _UNSET) if message_obj else _UNSET,
+            'sender': sender,
+            'sender_state': copy.copy(sender_dict) if isinstance(sender_dict, dict) else None,
+            'raw_message': raw_message,
+            'raw_message_state': raw_message_state,
+            'is_wake': getattr(event, 'is_wake', _UNSET),
+            'is_at_or_wake_command': getattr(event, 'is_at_or_wake_command', _UNSET),
+            'role': getattr(event, 'role', _UNSET),
+            'stop_states': stop_states,
+        }
 
     def _restore_event_state(self, event: AstrMessageEvent, state: dict[str, Any]) -> None:
         event.message_str = state['message_str']
@@ -419,11 +523,11 @@ class LLMExecutorCore:
         if message_obj is not None:
             if state['message_obj_message'] is not None:
                 message_obj.message = state['message_obj_message']
-            if state['message_obj_message_str'] is not None:
+            if state['message_obj_message_str'] is not _UNSET:
                 message_obj.message_str = state['message_obj_message_str']
         sender = state['sender']
         sender_state = state['sender_state']
-        if sender is not None and sender_state is not None:
+        if sender is not None and sender_state is not None and isinstance(getattr(sender, '__dict__', None), dict):
             sender.__dict__.clear()
             sender.__dict__.update(sender_state)
         raw_message = state['raw_message']
@@ -431,12 +535,17 @@ class LLMExecutorCore:
         if isinstance(raw_message, dict) and raw_message_state is not None:
             raw_message.clear()
             raw_message.update(raw_message_state)
-        if state['is_wake'] is not None:
+        if state['is_wake'] is not _UNSET:
             event.is_wake = state['is_wake']
-        if state['is_at_or_wake_command'] is not None:
+        if state['is_at_or_wake_command'] is not _UNSET:
             event.is_at_or_wake_command = state['is_at_or_wake_command']
-        if state['role'] is not None:
+        if state['role'] is not _UNSET:
             event.role = state['role']
+        for attr, orig_val in (state.get('stop_states') or {}).items():
+            try:
+                setattr(event, attr, orig_val)
+            except Exception:
+                pass
         if hasattr(event, '_extras'):
             event._extras.pop('parsed_params', None)
 
@@ -450,7 +559,13 @@ class LLMExecutorCore:
         if self._is_bot_framework_admin(event, bot_user_id):
             event.role = 'admin'
 
-    def _validate_handler_filters(self, handler: StarHandlerMetadata, event: AstrMessageEvent) -> tuple[bool, str, dict[str, Any]]:
+    def _validate_handler_filters(
+        self,
+        handler: StarHandlerMetadata,
+        event: AstrMessageEvent,
+        *,
+        orig_is_configured_admin: bool = False,
+    ) -> tuple[bool, str, dict[str, Any]]:
         cfg = self._get_astrbot_config(event)
         original_message_str = event.message_str
         event.message_str = original_message_str.lstrip('/')
@@ -466,7 +581,13 @@ class LLMExecutorCore:
                     if isinstance(filter_, PermissionTypeFilter):
                         if filter_.filter(event, cfg):
                             continue
-                        if filter_.permission_type == PermissionType.ADMIN and self._is_configured_admin(event):
+                        if filter_.permission_type == PermissionType.ADMIN and (
+                            orig_is_configured_admin or self._is_configured_admin(event)
+                        ):
+                            continue
+                        if filter_.permission_type != PermissionType.MEMBER and (
+                            orig_is_configured_admin or self.allow_admin_commands
+                        ):
                             continue
                         return (False, f'指令 {handler.handler_name} 权限校验未通过', {})
                     if not filter_.filter(event, cfg):
@@ -475,6 +596,8 @@ class LLMExecutorCore:
                         if isinstance(filter_, EventMessageTypeFilter):
                             return (False, f'当前会话类型不支持指令 {handler.handler_name}', {})
                         return (False, f'指令 {handler.handler_name} 的过滤器校验未通过', {})
+                except ValueError as ve:
+                    return (False, str(ve) or f'指令 {handler.handler_name} 参数格式不正确', {})
                 except Exception as e:
                     return (False, f'指令参数或过滤器校验失败: {e}', {})
             params = event.get_extra('parsed_params', {}) if hasattr(event, 'get_extra') else {}
@@ -677,29 +800,20 @@ class LLMExecutorCore:
         components = []
         if reply_image_url:
             image_source = str(reply_image_url).strip()
-            try:
-                if image_source.startswith(('http://', 'https://')):
-                    img_comp = Image.fromURL(image_source)
-                else:
-                    img_comp = Image(file=image_source)
-            except Exception as e:
-                logger.warning(f'按首选方式构建图片组件失败，尝试回退: {e}')
-                try:
-                    img_comp = Image(file=image_source)
-                except Exception:
-                    img_comp = Image.fromURL(image_source)
-            reply_chain = [img_comp]
-            reply_comp = Reply(id=0, sender_id=0, chain=reply_chain)
-            components.append(reply_comp)
+            if image_source.startswith(('http://', 'https://')) and is_public_url(image_source):
+                img_comp = Image.fromURL(image_source)
+                reply_comp = Reply(id=0, sender_id=0, chain=[img_comp])
+                components.append(reply_comp)
+            else:
+                logger.warning(f'拒绝非公网图片地址作为 reply_image_url: {image_source}')
         if at_qq_list and args:
-            has_placeholders = False
-            for i in range(len(at_qq_list)):
-                if f'@{i}' in args:
-                    has_placeholders = True
-                    break
+            arg_parts = args.split()
+            has_placeholders = any(
+                part.startswith('@') and len(part) > 1 and part[1:].isdigit() and 0 <= int(part[1:]) < len(at_qq_list)
+                for part in arg_parts
+            )
             if has_placeholders:
                 components.append(Plain(text=f'/{command}'))
-                arg_parts = args.split()
                 text_buffer = []
                 for part in arg_parts:
                     if part.startswith('@') and len(part) > 1 and part[1:].isdigit():
@@ -946,21 +1060,21 @@ class LLMExecutorCore:
         logger.info(' | '.join(log_parts))
         if not command:
             return json.dumps({'success': False, 'error': '缺少必需参数: command'}, ensure_ascii=False)
+        if reply_image_url and not (reply_image_url.startswith(('http://', 'https://')) and is_public_url(reply_image_url)):
+            return json.dumps({'success': False, 'error': 'reply_image_url 必须是公网 http(s) 图片链接'}, ensure_ascii=False)
         # 每次按当前注册表重建，冷启动时后加载的插件、热重载、WebUI 里禁用的指令才能跟上
         self._build_handler_cache()
-        can_exec, reason = self._can_execute(command, event, as_bot=as_bot)
-        if not can_exec:
+        handler_info, reason = self._select_handler_info(command, event, as_bot=as_bot)
+        if handler_info is None:
             logger.warning(f'指令执行被拒绝: {command} - {reason}')
             return json.dumps({'success': False, 'error': reason}, ensure_ascii=False)
         command = command.lstrip('/~～')
-        actual_command = self._alias_to_command.get(command, command)
-        handler_info = self._handler_cache.get(actual_command)
-        if not handler_info:
-            return json.dumps({'success': False, 'error': f'未找到指令: {command}'}, ensure_ascii=False)
+        actual_command = handler_info['command']
         plugin_instance = self._get_plugin_instance(handler_info['module_path'])
         if not plugin_instance:
             return json.dumps({'success': False, 'error': f'无法获取指令 {command} 所属插件的实例'}, ensure_ascii=False)
         base_event = event
+        orig_is_configured_admin = self._is_configured_admin(base_event)
         event_state = self._snapshot_event_state(base_event)
         original_result = base_event.get_result() if hasattr(base_event, 'get_result') else None
         result_texts = []
@@ -972,10 +1086,15 @@ class LLMExecutorCore:
         try:
             if at_qq_list:
                 rendered_args = args or ''
-                has_placeholders = any((f'@{i}' in rendered_args for i in range(len(at_qq_list))))
+                has_placeholders = any(
+                    0 <= int(m.group(1)) < len(at_qq_list)
+                    for m in _AT_PLACEHOLDER_RE.finditer(rendered_args)
+                )
                 if has_placeholders:
-                    for i, qq in enumerate(at_qq_list):
-                        rendered_args = rendered_args.replace(f'@{i}', f'@{qq}')
+                    rendered_args = _AT_PLACEHOLDER_RE.sub(
+                        lambda m: f'@{at_qq_list[int(m.group(1))]}' if 0 <= int(m.group(1)) < len(at_qq_list) else m.group(0),
+                        rendered_args,
+                    )
                     base_event.message_str = f'/{actual_command}' + (f' {rendered_args}' if rendered_args else '')
                 else:
                     at_text = ' '.join((f'@{qq}' for qq in at_qq_list))
@@ -986,16 +1105,12 @@ class LLMExecutorCore:
                         base_event.message_str = f'/{actual_command} {at_text}' + (f' {args}' if args else '')
             else:
                 base_event.message_str = f'/{actual_command}' + (f' {args}' if args else '')
-            if at_qq_list or reply_image_url:
-                components = self._build_message_components(actual_command, args, at_qq_list, reply_image_url)
-                if hasattr(base_event, 'message_obj') and hasattr(base_event.message_obj, 'message'):
+            components = self._build_message_components(actual_command, args, at_qq_list, reply_image_url)
+            if hasattr(base_event, 'message_obj') and base_event.message_obj is not None:
+                if hasattr(base_event.message_obj, 'message'):
                     base_event.message_obj.message = components
+                if hasattr(base_event.message_obj, 'message_str'):
                     base_event.message_obj.message_str = base_event.message_str
-                    logger.debug(f'已构建特殊消息组件: At={(len(at_qq_list) if at_qq_list else 0)}, Image={bool(reply_image_url)}')
-                else:
-                    logger.warning('无法修改 message_obj，可能不支持此操作')
-            elif hasattr(base_event, 'message_obj') and hasattr(base_event.message_obj, 'message_str'):
-                base_event.message_obj.message_str = base_event.message_str
             if as_bot:
                 original_sender_id = base_event.get_sender_id()
                 effective_bot_user_id = self._resolve_bot_user_id(base_event)
@@ -1003,12 +1118,19 @@ class LLMExecutorCore:
                 exec_event = BotIdentityEventWrapper(base_event, effective_bot_user_id, self.bot_nickname)
                 logger.debug(f'已应用Bot身份，原始ID: {original_sender_id}, Bot ID: {effective_bot_user_id}, Bot昵称: {self.bot_nickname}')
             logger.debug(f'执行指令，消息设置为: {base_event.message_str}')
-            filters_ok, filter_reason, parsed_params = self._validate_handler_filters(handler, exec_event)
+            filters_ok, filter_reason, parsed_params = self._validate_handler_filters(
+                handler, exec_event, orig_is_configured_admin=orig_is_configured_admin
+            )
             if not filters_ok:
                 logger.warning(f'指令执行被过滤器拒绝: {command} - {filter_reason}')
                 return json.dumps({'success': False, 'command': actual_command, 'error': filter_reason}, ensure_ascii=False)
             # 正常流水线里，处理函数拿到的 message_str 不带唤醒前缀
-            base_event.message_str = base_event.message_str.lstrip('/')
+            stripped_msg = base_event.message_str.lstrip('/')
+            base_event.message_str = stripped_msg
+            if hasattr(base_event, 'message_obj') and hasattr(base_event.message_obj, 'message_str'):
+                base_event.message_obj.message_str = stripped_msg
+            if exec_event is not base_event and hasattr(exec_event, 'message_obj') and hasattr(exec_event.message_obj, 'message_str'):
+                exec_event.message_obj.message_str = stripped_msg
             async for result in call_handler(exec_event, handler.handler, **parsed_params):
                 current_result = exec_event.get_result() if hasattr(exec_event, 'get_result') else None
                 if current_result is not None:
@@ -1045,7 +1167,7 @@ class LLMExecutorCore:
                 logger.info(f'文本长度 {total_text_length} 超过阈值 {self.forward_threshold}，使用合并转发')
                 try:
                     all_components = []
-                    for result in results_to_send:
+                    for result in prepared_results:
                         if hasattr(result, 'chain') and result.chain:
                             all_components.extend(result.chain)
                     if all_components:
@@ -1122,9 +1244,10 @@ class LLMExecutorCore:
         logger.info(f'LLM请求列出可执行指令，分类: {category or '全部'}')
         self._build_handler_cache()
         executable_commands = []
-        for cmd_name, handler_info in self._handler_cache.items():
-            can_exec, _ = self._can_execute(cmd_name, event)
-            if not can_exec:
+        all_names = list(dict.fromkeys([*self._handler_candidates.keys(), *self._handler_cache.keys()]))
+        for cmd_name in all_names:
+            handler_info, _ = self._select_handler_info(cmd_name, event)
+            if handler_info is None:
                 continue
             if category and category.lower() not in handler_info['plugin'].lower():
                 continue

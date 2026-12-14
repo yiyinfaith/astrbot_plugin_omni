@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import math
 import platform
 import random
 import re
@@ -71,16 +72,22 @@ def rgba_to_hex(value: Any, fallback: str = "#5546a3") -> str:
 
 def _clamp_float(value: Any, lo: float, hi: float, default: float) -> float:
     try:
-        return max(lo, min(hi, float(value)))
-    except (TypeError, ValueError):
+        num = float(value)
+    except (TypeError, ValueError, OverflowError):
         return default
+    if not math.isfinite(num):
+        return default
+    return max(lo, min(hi, num))
 
 
 def _clamp_int(value: Any, lo: int, hi: int, default: int) -> int:
     try:
-        return max(lo, min(hi, int(float(value))))
-    except (TypeError, ValueError):
+        num = float(value)
+    except (TypeError, ValueError, OverflowError):
         return default
+    if not math.isfinite(num):
+        return default
+    return max(lo, min(hi, int(num)))
 
 
 def format_bytes_rate(bytes_count: float) -> str:
@@ -163,7 +170,10 @@ def _sample_static_metrics(
 ) -> dict[str, Any]:
     import psutil
 
-    cpu_freq = psutil.cpu_freq()
+    try:
+        cpu_freq = psutil.cpu_freq()
+    except Exception:
+        cpu_freq = None
     freq_text = f"{cpu_freq.current / 1000:.2f}" if cpu_freq and cpu_freq.current else "N/A"
     cpu_usage = max(0.0, min(1.0, float(cpu_percent) / 100.0))
 
@@ -219,31 +229,53 @@ def _sample_static_metrics(
     }
 
 
+def _cpu_times_percent(start_times: Any, end_times: Any) -> float:
+    """用局部 cpu_times 前后快照计算 CPU 占比，避免 psutil.cpu_percent 全局状态竞争。"""
+    if start_times is None or end_times is None:
+        return 0.0
+    delta_total = sum(end_times) - sum(start_times)
+    if delta_total <= 0:
+        return 0.0
+    start_idle = float(getattr(start_times, "idle", 0.0)) + float(getattr(start_times, "iowait", 0.0))
+    end_idle = float(getattr(end_times, "idle", 0.0)) + float(getattr(end_times, "iowait", 0.0))
+    delta_idle = max(0.0, end_idle - start_idle)
+    busy = max(0.0, delta_total - delta_idle)
+    return max(0.0, min(100.0, (busy / delta_total) * 100.0))
+
+
 async def collect_metrics(plugins_count: int, sample_seconds: float = 1.0) -> dict[str, Any]:
     """非阻塞采集 CPU、内存、磁盘与网速：CPU 与网速共用同一采样窗口。"""
     import psutil
 
     def _start():
-        psutil.cpu_percent(interval=None)
         try:
-            return psutil.net_io_counters()
+            cpu_start = psutil.cpu_times()
         except Exception:
-            return None
+            cpu_start = None
+        try:
+            net_start = psutil.net_io_counters()
+        except Exception:
+            net_start = None
+        return cpu_start, net_start
 
-    def _end(net_start, elapsed):
-        cpu_pct = psutil.cpu_percent(interval=None)
+    def _end(cpu_start, net_start, elapsed):
+        try:
+            cpu_end = psutil.cpu_times()
+        except Exception:
+            cpu_end = None
+        cpu_pct = _cpu_times_percent(cpu_start, cpu_end)
         try:
             net_end = psutil.net_io_counters()
         except Exception:
             net_end = None
         return _sample_static_metrics(cpu_pct, net_start, net_end, elapsed, plugins_count)
 
-    net_start = await asyncio.to_thread(_start)
+    cpu_start, net_start = await asyncio.to_thread(_start)
     t0 = time.monotonic()
     if sample_seconds > 0:
         await asyncio.sleep(sample_seconds)
     elapsed = max(0.1, time.monotonic() - t0)
-    return await asyncio.to_thread(_end, net_start, elapsed)
+    return await asyncio.to_thread(_end, cpu_start, net_start, elapsed)
 
 
 def render_html(

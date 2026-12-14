@@ -6,6 +6,7 @@ import difflib
 import json
 from functools import lru_cache
 from pathlib import Path
+from urllib.parse import urljoin
 
 from .common import ASSET_DIR, fetch
 
@@ -23,26 +24,35 @@ def tag_mapping() -> dict[str, str]:
 
 
 def resolve_tag(tag: str) -> str:
-    """英文标签原样使用；中文按映射表模糊匹配，匹配不到就原样使用。"""
+    """英文标签原样使用；中文按映射表匹配，匹配不到就原样使用。"""
+    cleaned = (tag or "").strip()
+    if not cleaned:
+        return cleaned
     mapping = tag_mapping()
-    if tag in mapping.values():
-        return tag
-    if tag in mapping:
-        return mapping[tag]
-    matches = difflib.get_close_matches(tag, list(mapping), n=1, cutoff=0.1)
-    return mapping[matches[0]] if matches else tag
+    if cleaned in mapping.values():
+        return cleaned
+    if cleaned in mapping:
+        return mapping[cleaned]
+    # 纯 ASCII（如未收录英文标签或组合标签）原样透传，不做误匹配
+    if cleaned.isascii():
+        return cleaned
+    cn_keys = [k for k in mapping if not k.isascii()]
+    matches = difflib.get_close_matches(cleaned, cn_keys, n=1, cutoff=0.6)
+    return mapping[matches[0]] if matches else cleaned
 
 
 class Safebooru:
     def __init__(self, data_dir: Path):
         self.usage_file = Path(data_dir) / "safebooru_usage.json"
         try:
-            self.usage = json.loads(self.usage_file.read_text(encoding="utf-8"))
+            loaded = json.loads(self.usage_file.read_text(encoding="utf-8"))
+            self.usage = loaded if isinstance(loaded, dict) else {}
         except (OSError, ValueError):
             self.usage = {}
 
     def _save(self) -> None:
         try:
+            self.usage_file.parent.mkdir(parents=True, exist_ok=True)
             self.usage_file.write_text(json.dumps(self.usage, ensure_ascii=False), encoding="utf-8")
         except OSError:
             pass
@@ -58,12 +68,13 @@ class Safebooru:
             posts = json.loads(body.decode("utf-8", errors="ignore") or "[]")
         except ValueError:
             posts = []
-        if not posts:
+        if not isinstance(posts, list):
+            posts = []
+        valid_posts = [p for p in posts if isinstance(p, dict) and p.get("file_url")]
+        if not valid_posts:
             raise RuntimeError("未找到相关图片。")
         count = int(self.usage.get(query, 0))
-        post = posts[count % len(posts)]
-        if not post.get("file_url"):
-            raise RuntimeError("未获取到图片链接。")
+        post = valid_posts[count % len(valid_posts)]
         self.usage[query] = count + 1
         self._save()
         return post
@@ -76,9 +87,19 @@ class Safebooru:
         status, _, body = await fetch(RANDOM_URL, seconds=20)
         if status != 200:
             raise RuntimeError("请求随机图片失败，请稍后重试。")
-        doc = lxml.html.fromstring(body.decode("utf-8", errors="ignore"))
+        text = body.decode("utf-8", errors="ignore").strip()
+        if not text:
+            raise RuntimeError("随机图片页面返回空内容。")
+        try:
+            doc = lxml.html.fromstring(text)
+        except Exception as exc:
+            raise RuntimeError("解析随机图片页面失败。") from exc
         elements = doc.xpath(RANDOM_XPATH) or doc.xpath('//img[@id="image"]')
         if not elements:
             raise RuntimeError("未能找到随机图片。")
         img = elements[0]
-        return img.get("src"), img.get("alt", "未知标签")
+        raw_src = (img.get("src") or "").strip()
+        src = urljoin(RANDOM_URL, raw_src) if raw_src else ""
+        if not src.startswith(("http://", "https://")):
+            raise RuntimeError("未能获取有效的随机图片链接。")
+        return src, img.get("alt") or "未知标签"

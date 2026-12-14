@@ -53,16 +53,28 @@ async def history_today(api_key: str, fmt: str, seconds: float) -> tuple[str, by
         status, ctype, body = await fetch(
             NYCNM_HISTORY_URL, params={"format": fmt, "apikey": api_key}, seconds=max(seconds, 20)
         )
-        if status == 200 and fmt == "image" and ctype.startswith("image/"):
+        ctype_lower = ctype.lower()
+        if status == 200 and fmt == "image" and body and ctype_lower.startswith("image/"):
             return "image", body
-        if status == 200 and fmt == "text" and not ctype.startswith("application/json"):
-            return "text", body.decode("utf-8", errors="ignore").strip()
+        if (
+            status == 200
+            and fmt == "text"
+            and not ctype_lower.startswith(("application/json", "text/html"))
+        ):
+            text = body.decode("utf-8", errors="ignore").strip()
+            if text:
+                return "text", text
         detail = body[:200].decode("utf-8", errors="ignore")
         raise RuntimeError(f"柠柚接口返回 HTTP {status}：{detail}")
     status, _, body = await fetch(FREE_HISTORY_URL, seconds=seconds)
-    data = json.loads(body.decode("utf-8", errors="ignore"))
+    if status != 200 or not body:
+        raise RuntimeError(f"历史接口返回 HTTP {status}")
+    try:
+        data = json.loads(body.decode("utf-8", errors="ignore"))
+    except ValueError as exc:
+        raise RuntimeError("历史接口返回数据异常") from exc
     items = data.get("data") if isinstance(data, dict) else None
-    if status != 200 or not isinstance(items, list) or not items:
+    if not isinstance(items, list) or not items:
         raise RuntimeError("历史接口没有返回数据")
     lines = ["📜 历史上的今天"] + [f"{i}. {str(item).strip()}" for i, item in enumerate(items, 1)]
     return "text", "\n".join(lines)
@@ -104,9 +116,15 @@ async def emoji_mix(first: str, second: str) -> str:
     from urllib.parse import quote
 
     status, _, body = await fetch(EMOJI_MIX_URL.format(quote(first), quote(second)), seconds=10)
-    result = json.loads(body.decode("utf-8", errors="ignore")) if status == 200 else {}
-    url = ((result or {}).get("data") or {}).get("url") if isinstance(result, dict) else None
-    if not url or result.get("code") != 1:
+    if status != 200 or not body:
+        raise RuntimeError("合成失败，请检查Emoji输入")
+    try:
+        result = json.loads(body.decode("utf-8", errors="ignore"))
+    except ValueError:
+        result = None
+    data = result.get("data") if isinstance(result, dict) else None
+    url = data.get("url") if isinstance(data, dict) else None
+    if not isinstance(url, str) or not url or result.get("code") != 1:
         raise RuntimeError("合成失败，请检查Emoji输入")
     return url
 

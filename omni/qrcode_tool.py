@@ -22,13 +22,29 @@ def make_qr(text: str) -> bytes:
     return buf.getvalue()
 
 
+def _to_rgb_white_bg(image):
+    """将含透明通道的图片合成到白色底图上，避免透明底黑色二维码转 RGB 后全黑。"""
+    from PIL import Image
+
+    if image.mode in ("RGBA", "LA") or (image.mode == "P" and "transparency" in image.info):
+        rgba = image.convert("RGBA")
+        bg = Image.new("RGB", rgba.size, (255, 255, 255))
+        bg.paste(rgba, mask=rgba.getchannel("A"))
+        return bg
+    return image.convert("RGB")
+
+
 def _decode_pyzbar(image) -> list[str]:
     try:
         from pyzbar.pyzbar import decode
     except Exception:  # 没装 zbar 动态库时 import 会失败
         return []
+    try:
+        decoded = decode(image)
+    except Exception:
+        return []
     results = []
-    for obj in decode(image):
+    for obj in decoded:
         text = obj.data.decode("utf-8", errors="replace").strip()
         if text and text not in results:
             results.append(text)
@@ -49,8 +65,11 @@ def _decode_cv2(image) -> list[str]:
     except Exception:
         found = []
     if not found:
-        text, _, _ = detector.detectAndDecode(arr)
-        found = [text] if text else []
+        try:
+            text, _, _ = detector.detectAndDecode(arr)
+            found = [text] if text else []
+        except Exception:
+            found = []
     return list(dict.fromkeys(found))
 
 
@@ -59,6 +78,7 @@ def decode_qr(data: bytes) -> list[str]:
 
     image = Image.open(io.BytesIO(data))
     image.load()
+    image = _to_rgb_white_bg(image)
     results = _decode_pyzbar(image)
     if not results:
         results = _decode_cv2(image)

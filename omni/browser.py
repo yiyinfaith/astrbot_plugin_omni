@@ -4,37 +4,138 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import socket
 import sys
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 from astrbot.api import logger
+
+_REDIRECT_STATUSES = {301, 302, 303, 307, 308}
+_MAX_REDIRECTS = 5
+
+
+def _is_global_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        return ip.ipv4_mapped.is_global
+    return ip.is_global
+
+
+def _parse_ip_literal(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    try:
+        return ipaddress.ip_address(host)
+    except ValueError:
+        pass
+    # 拦截非标准 IPv4 字面量（如 2130706433、0x7f000001、0177.0.0.1、127.1）
+    try:
+        packed = socket.inet_aton(host)
+        return ipaddress.IPv4Address(packed)
+    except OSError:
+        return None
 
 
 def is_public_url(url: str) -> bool:
     """只允许访问公网 http(s) 资源和内嵌数据，挡住 localhost、内网地址和本地文件。"""
-    parts = urlsplit(url)
+    try:
+        parts = urlsplit(str(url or ""))
+    except ValueError:
+        return False
     if parts.scheme in ("data", "blob", "about"):
         return True
     if parts.scheme not in ("http", "https"):
         return False
-    host = (parts.hostname or "").strip("[]").lower()
+    host = (parts.hostname or "").strip("[]").rstrip(".").lower()
     if not host or host == "localhost" or host.endswith((".localhost", ".local", ".internal")):
         return False
+    ip = _parse_ip_literal(host)
+    if ip is not None:
+        return _is_global_ip(ip)
+    return True
+
+
+async def is_public_host_resolved(url: str, timeout: float = 5.0) -> bool:
+    """结合 DNS 解析校验目标主机对应的全部 IP 均为公网地址。"""
+    if not is_public_url(url):
+        return False
     try:
-        ip = ipaddress.ip_address(host)
+        parts = urlsplit(str(url or ""))
     except ValueError:
+        return False
+    if parts.scheme in ("data", "blob", "about"):
         return True
-    return ip.is_global
+    host = (parts.hostname or "").strip("[]").rstrip(".").lower()
+    ip = _parse_ip_literal(host)
+    if ip is not None:
+        return _is_global_ip(ip)
+    loop = asyncio.get_running_loop()
+    try:
+        infos = await asyncio.wait_for(
+            loop.getaddrinfo(host, None, type=socket.SOCK_STREAM),
+            timeout=timeout,
+        )
+    except Exception:
+        return False
+    if not infos:
+        return False
+    for info in infos:
+        addr = info[4][0]
+        try:
+            resolved = ipaddress.ip_address(addr.split("%", 1)[0])
+        except ValueError:
+            return False
+        if not _is_global_ip(resolved):
+            return False
+    return True
 
 
 async def block_private_requests(target) -> None:
     """给 Playwright 的 page 或 context 加上请求过滤，渲染的内容来自用户或 LLM，不能让它访问内网。"""
 
     async def handle(route):
-        if is_public_url(route.request.url):
-            await route.continue_()
-        else:
+        url = route.request.url
+        if not is_public_url(url):
             await route.abort()
+            return
+        try:
+            scheme = urlsplit(url).scheme
+        except ValueError:
+            await route.abort()
+            return
+        if scheme in ("data", "blob", "about"):
+            await route.continue_()
+            return
+        if not await is_public_host_resolved(url):
+            await route.abort()
+            return
+        # 支持 route.fetch 时逐跳校验重定向，封堵公网 3xx 跳转到内网的 SSRF
+        if hasattr(route, "fetch") and hasattr(route, "fulfill"):
+            current_url = url
+            method = getattr(route.request, "method", "GET") or "GET"
+            try:
+                for _ in range(_MAX_REDIRECTS + 1):
+                    fetch_kwargs = {"url": current_url, "max_redirects": 0}
+                    if current_url != url:
+                        fetch_kwargs["method"] = method
+                    resp = await route.fetch(**fetch_kwargs)
+                    if resp.status not in _REDIRECT_STATUSES:
+                        await route.fulfill(response=resp)
+                        return
+                    location = (resp.headers or {}).get("location") or (resp.headers or {}).get("Location")
+                    if not location:
+                        await route.fulfill(response=resp)
+                        return
+                    next_url = urljoin(current_url, location)
+                    if not await is_public_host_resolved(next_url):
+                        await route.abort()
+                        return
+                    if resp.status in (301, 302, 303):
+                        method = "GET"
+                    current_url = next_url
+                await route.abort()
+                return
+            except Exception:
+                await route.abort()
+                return
+        await route.continue_()
 
     await target.route("**/*", handle)
 
@@ -55,7 +156,13 @@ class SharedBrowser:
                 self._browser = await self._playwright.chromium.launch(headless=True)
             except Exception:
                 self._browser = await self._playwright.chromium.launch(headless=True, args=["--no-sandbox"])
-        except Exception:
+        except BaseException:
+            if self._browser is not None:
+                try:
+                    await self._browser.close()
+                except Exception:
+                    pass
+                self._browser = None
             await self._playwright.stop()
             self._playwright = None
             raise
@@ -67,7 +174,15 @@ class SharedBrowser:
             sys.executable, "-m", "playwright", "install", "chromium",
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
         )
-        _, err = await proc.communicate()
+        try:
+            _, err = await proc.communicate()
+        except BaseException:
+            try:
+                proc.kill()
+                await proc.wait()
+            except Exception:
+                pass
+            raise
         if proc.returncode != 0:
             logger.error(f"[综合插件] 安装 Chromium 失败：{err.decode('utf-8', errors='ignore')[-500:]}")
 

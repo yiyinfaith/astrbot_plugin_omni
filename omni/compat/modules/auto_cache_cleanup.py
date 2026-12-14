@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections import deque
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Any
@@ -30,13 +31,15 @@ class AutoCacheCleanupModule:
         self,
         *,
         logger: Any,
+        config_getter: Callable[[], dict[str, Any]] | None = None,
         cleaner_factory: Callable[[], Any] | None = None,
         monotonic: Callable[[], float] | None = None,
         now_factory: Callable[[], datetime] | None = None,
         sleep: Callable[[float], Any] | None = None,
     ):
         self.logger = logger
-        self._cleaner_factory = cleaner_factory or load_storage_cleaner
+        self._config_getter = config_getter
+        self._cleaner_factory = cleaner_factory or self._default_cleaner_factory
         self._monotonic = monotonic or time.monotonic
         self._now_factory = now_factory or datetime.now
         self._sleep = sleep or asyncio.sleep
@@ -44,6 +47,7 @@ class AutoCacheCleanupModule:
         self._task: asyncio.Task | None = None
         self._cleanup_lock = asyncio.Lock()
         self._active_count = 0
+        self._active_tasks: dict[str, deque[float]] = {}
         self._active_counts: dict[str, int] = {}
         self._active_since_at: dict[str, float] = {}
         self._started_at = self._monotonic()
@@ -51,8 +55,21 @@ class AutoCacheCleanupModule:
         self._last_success_date: str | None = None
         self._warned_start_failure = False
 
+    def _default_cleaner_factory(self) -> Any:
+        cfg: dict[str, Any] = {}
+        if callable(self._config_getter):
+            try:
+                loaded = self._config_getter()
+                if isinstance(loaded, dict):
+                    cfg = loaded
+            except Exception:
+                cfg = {}
+        return load_storage_cleaner(cfg)
+
     def configure(self, *, enabled: bool) -> None:
         self._enabled = bool(enabled)
+        if not self._enabled:
+            self.terminate()
 
     def start(self) -> None:
         if not self._enabled:
@@ -84,19 +101,17 @@ class AutoCacheCleanupModule:
 
     def begin_activity(self, kind: str = "agent") -> None:
         now = self._monotonic()
-        if self._active_counts.get(kind, 0) <= 0:
-            self._active_since_at[kind] = now
-        self._active_counts[kind] = self._active_counts.get(kind, 0) + 1
+        queue = self._active_tasks.setdefault(kind, deque())
+        queue.append(now)
         self._sync_active_count()
         self.mark_activity()
 
     def end_activity(self, kind: str = "agent") -> None:
-        count = self._active_counts.get(kind, 0)
-        if count > 1:
-            self._active_counts[kind] = count - 1
-        else:
-            self._active_counts.pop(kind, None)
-            self._active_since_at.pop(kind, None)
+        queue = self._active_tasks.get(kind)
+        if queue:
+            queue.popleft()
+            if not queue:
+                self._active_tasks.pop(kind, None)
         self._sync_active_count()
         self.mark_activity()
 
@@ -144,6 +159,8 @@ class AutoCacheCleanupModule:
                     if result.get("status") == "success":
                         self._last_success_date = today
                         break
+                    if result.get("reason") == "disabled":
+                        break
                     await self._sleep(RETRY_DELAY_SECONDS)
             except asyncio.CancelledError:
                 break
@@ -180,35 +197,34 @@ class AutoCacheCleanupModule:
         return None
 
     def _drop_stale_activity(self, now: float) -> None:
-        for kind, count in list(self._active_counts.items()):
-            if count <= 0:
-                self._active_counts.pop(kind, None)
-                self._active_since_at.pop(kind, None)
-                continue
-            started_at = self._active_since_at.get(kind, now)
+        for kind, queue in list(self._active_tasks.items()):
             stale_seconds = ACTIVITY_STALE_SECONDS.get(kind, ACTIVE_STALE_SECONDS)
-            active_seconds = now - started_at
-            if active_seconds <= stale_seconds:
-                continue
-            self._log(
-                "warning",
-                "综合插件 自动清理缓存检测到 %s 活跃计数超过 %s 秒未归零，将按空闲保护继续判断。",
-                kind,
-                stale_seconds,
-            )
-            self._active_counts.pop(kind, None)
-            self._active_since_at.pop(kind, None)
+            dropped = 0
+            while queue and now - queue[0] > stale_seconds:
+                queue.popleft()
+                dropped += 1
+            if dropped:
+                self._log(
+                    "warning",
+                    "综合插件 自动清理缓存检测到 %s 有 %s 个活跃任务超过 %s 秒未结束，已丢弃陈旧计数。",
+                    kind,
+                    dropped,
+                    stale_seconds,
+                )
+            if not queue:
+                self._active_tasks.pop(kind, None)
         self._sync_active_count()
 
     def _clear_active_state(self) -> None:
+        self._active_tasks.clear()
         self._active_counts.clear()
         self._active_since_at.clear()
         self._active_count = 0
 
     def _sync_active_count(self) -> None:
-        self._active_count = sum(
-            count for count in self._active_counts.values() if count > 0
-        )
+        self._active_counts = {k: len(q) for k, q in self._active_tasks.items() if q}
+        self._active_since_at = {k: q[0] for k, q in self._active_tasks.items() if q}
+        self._active_count = sum(self._active_counts.values())
 
     async def _cleanup_cache(self) -> dict[str, Any]:
         try:
@@ -236,7 +252,7 @@ class AutoCacheCleanupModule:
             logger_method(message, *args)
 
 
-def load_storage_cleaner() -> Any:
+def load_storage_cleaner(config: dict[str, Any] | None = None) -> Any:
     from astrbot.core.utils.storage_cleaner import StorageCleaner
 
-    return StorageCleaner({})
+    return StorageCleaner(config if isinstance(config, dict) else {})

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import html
 import re
+import uuid
 
 from astrbot.api import logger
 
@@ -13,6 +15,12 @@ MD_PATTERN = re.compile(r"(<md>.*?</md>)", re.DOTALL)
 # 公式先原样保护起来，避免 Markdown 把 * 当成斜体、把 \\ 和 \{ 里的反斜杠吃掉
 MATH_PATTERN = re.compile(
     r"\$\$.+?\$\$|\\\[.+?\\\]|\\\(.+?\\\)|\$(?![\s$])[^\n$]+?(?<!\s)\$",
+    re.DOTALL,
+)
+# 优先匹配围栏代码块与行内代码，避免跨反引号把代码里的 $ 误识别为公式
+_CODE_OR_MATH_PATTERN = re.compile(
+    r"(?P<code>```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]+`)"
+    r"|(?P<math>\$\$.+?\$\$|\\\[.+?\\\]|\\\(.+?\\\)|\$(?![\s$])[^\n$]+?(?<!\s)\$)",
     re.DOTALL,
 )
 
@@ -79,9 +87,6 @@ HTML_TEMPLATE = """
         table {{ border-collapse: collapse; }}
         th, td {{ border: 1px solid #d0d7de; padding: 6px 13px; }}
     </style>
-    <script type="text/javascript" async
-        src="https://cdnjs.cloudflare.com/ajax/libs/mathjax/2.7.7/MathJax.js?config=TeX-MML-AM_CHTML">
-    </script>
     <script type="text/x-mathjax-config">
         MathJax.Hub.Config({{
             tex2jax: {{
@@ -92,6 +97,9 @@ HTML_TEMPLATE = """
             "HTML-CSS": {{ scale: 100, linebreaks: {{ automatic: true }} }},
             SVG: {{ linebreaks: {{ automatic: true }} }}
         }});
+    </script>
+    <script type="text/javascript" async
+        src="https://cdnjs.cloudflare.com/ajax/libs/mathjax/2.7.7/MathJax.js?config=TeX-MML-AM_CHTML">
     </script>
 </head>
 <body>
@@ -118,18 +126,22 @@ def to_html(md_text: str) -> str:
     """Markdown 转 HTML。原始 HTML 一律转义（内容来自 LLM，可能被诱导写进 <script>）；公式原样保留给 MathJax。"""
     import mistune
 
+    nonce = uuid.uuid4().hex
     formulas: list[str] = []
 
     def keep(match: re.Match) -> str:
-        formulas.append(match.group(0))
-        return f"OMNIMATH{len(formulas) - 1}END"
+        if match.group("code") is not None:
+            return match.group("code")
+        formulas.append(match.group("math"))
+        return f"OMNIMATH{nonce}IDX{len(formulas) - 1}END"
 
-    protected = MATH_PATTERN.sub(keep, md_text)
+    protected = _CODE_OR_MATH_PATTERN.sub(keep, md_text)
     markdown = mistune.create_markdown(escape=True, plugins=["strikethrough", "footnotes", "table"])
     body = markdown(protected)
-    for i, formula in enumerate(formulas):
-        body = body.replace(f"OMNIMATH{i}END", html.escape(formula, quote=False))
-    return body
+    if not formulas:
+        return body
+    token_re = re.compile(rf"OMNIMATH{nonce}IDX(\d+)END")
+    return token_re.sub(lambda m: html.escape(formulas[int(m.group(1))], quote=True), body)
 
 
 async def render(browser: SharedBrowser, md_text: str, output_path: str, scale: int = 2, width: int = 600) -> None:
@@ -145,10 +157,17 @@ async def render(browser: SharedBrowser, md_text: str, output_path: str, scale: 
         except Exception as exc:  # MathJax CDN 不通时也继续截图
             logger.warning(f"[Markdown 转图片] 页面加载未完成: {exc}")
         try:
-            await page.evaluate("MathJax.Hub.Queue(['Typeset', MathJax.Hub])")
-            await page.wait_for_function(
-                "typeof MathJax.Hub.Queue.running === 'undefined' || MathJax.Hub.Queue.running === 0",
-                timeout=10000,
+            await asyncio.wait_for(
+                page.evaluate(
+                    "() => new Promise(resolve => {"
+                    "  if (window.MathJax && MathJax.Hub) {"
+                    "    MathJax.Hub.Queue(['Typeset', MathJax.Hub, resolve]);"
+                    "  } else {"
+                    "    resolve();"
+                    "  }"
+                    "})"
+                ),
+                timeout=10.0,
             )
         except Exception:
             pass

@@ -1,5 +1,15 @@
 # 更新日志
 
+## v1.1.15
+
+- 系统状态指令调整为仅保留英文 `/status`，移除中文 `/状态` 与 `/状态查询`。
+- 优化「QQ 资料卡片 → 信息脱敏」配置说明，明确腾讯/协议端原生返回已打码的手机号不受此开关控制。
+- 全仓库代码审计与安全/稳定性修复：
+  - **渲染与网络安全**：加固 `browser` 的 SSRF 防护（非标准 IPv4/畸形 IPv6/尾点域名、异步 DNS 校验与 3xx 重定向逐跳校验、任务取消清理）；修复 `markdown2img` 公式属性逃逸 XSS、占位符碰撞、代码块内 `$` 误伤及 MathJax 配置顺序与排版等待；修复 `aicu` 头像 `onerror` 死循环与并发解析容错；修复 `status` 带 `&` 预签名背景图加载、并发 CPU 采样与非有限配置防护。
+  - **表达式安全与数学绘图**：堵住 `safe_expr` 与 `simple.calculate` 的变量/函数/大分数乘方 DoS 绕过与精度问题；修复 `math_plotter` 3D 向量轴范围错位、全局 `Figure` 释放、常数表达式广播、复数虚部校验、`Piecewise` 渲染降级、非法范围配置递归与空图检测。
+  - **工具与交互**：修复 `safebooru` 误匹配英文标签与坏项卡死、`ipquery` 拦截失败响应与安全坐标、`qrcode` 透明底白底合成与异常回退、`tagger` 生效角色阈值、`sensoji` 原子写入与高度排版、`weather` 预报渲染生活指数、`zanwo` 精确识别目标与去重、`rewind` 会话切换/代次竞态保护、`qun_album` 空包围盒与弱引用缓存、`main.py` 后台任务清理与查 Bot 自身提示。
+  - **Compat 与指令执行器**：修复 `llm_executor` 的 `reply_image_url` 公网校验、群管权限校验、黑名单优先级、`_force_stopped`/`role=None` 状态完整还原、组件隔离与 `@i` 精确替换；修复 `command_query` 适配 `disabled_plugins` 与大小写不敏感查找；修复 `identity_metadata` 多行注入清理与幂等替换、`group_identity_tools` 边界匹配与生日查询限流缓存、`auto_cache_cleanup` 传入真实配置与按任务独立超时追踪。
+
 ## v1.1.14
 
 - 新增「系统状态」功能分组（`status`）：

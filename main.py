@@ -106,7 +106,10 @@ class OmniPlugin(Star):
         self._command_query = CommandQueryCore(context, llm_tools_config)
         context_config = self._cfg("context_optimization")
         self._group_identity_tools = GroupIdentityToolsModule(context=context, logger=logger)
-        self._cache_cleanup = AutoCacheCleanupModule(logger=logger)
+        self._cache_cleanup = AutoCacheCleanupModule(
+            logger=logger,
+            config_getter=lambda: context.get_config() if hasattr(context, "get_config") else {},
+        )
         self.data_dir = Path(StarTools.get_data_dir(PLUGIN_NAME))
         self.temp = TempFiles(self.data_dir / "tmp", max_age=3600)
         self.browser = SharedBrowser()
@@ -164,8 +167,11 @@ class OmniPlugin(Star):
         except Exception:
             pass
         await self.browser.close()
-        for task in list(self._background):
+        pending = list(self._background)
+        for task in pending:
             task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
 
     # ------------------------------------------------------------ 公共
 
@@ -342,8 +348,10 @@ class OmniPlugin(Star):
 
     @filter.event_message_type(filter.EventMessageType.ALL)
     async def on_any_message(self, event: AstrMessageEvent):
+        if self._cfg("context_optimization").get("auto_cleanup_astrbot_cache", True):
+            self._cache_cleanup.mark_activity()
         text = (event.message_str or "").strip()
-        first = text.split(maxsplit=1)[0].lower() if text else ""
+        first = text.split(maxsplit=1)[0].lstrip("/!~.").lower() if text else ""
 
         if first not in TAG_COMMANDS:
             async for result in self._tag_waiting(event):
@@ -359,8 +367,14 @@ class OmniPlugin(Star):
         """左右脑互搏，可指定回合数"""
         if not self._on("left_brain"):
             return
-        max_rounds = max(1, int(self._cfg("left_brain").get("max_rounds", 10)))
-        rounds = max(1, min(int(rounds), max_rounds))
+        try:
+            max_rounds = max(1, int(self._cfg("left_brain").get("max_rounds", 10) or 10))
+        except (TypeError, ValueError):
+            max_rounds = 10
+        try:
+            rounds = max(1, min(int(rounds), max_rounds))
+        except (TypeError, ValueError):
+            rounds = min(3, max_rounds)
         try:
             for i in range(rounds):
                 name, prompt = fun.battle_prompt(i)
@@ -673,7 +687,7 @@ class OmniPlugin(Star):
             if cid:
                 conversation = await manager.get_conversation(umo, cid)
                 history = getattr(conversation, "history", None)
-                contexts = json.loads(history) if isinstance(history, str) and history else (history or [])
+                contexts = rewind.load_history(history) if history else []
         except Exception as exc:
             logger.debug(f"[抽签] 读取对话上下文失败: {exc}")
         try:
@@ -766,7 +780,7 @@ class OmniPlugin(Star):
             yield event.plain_result("❌ 获取题目失败，请稍后重试")
             return
         qid, image_url = question
-        self.gengtu.pending[sender_key(event)] = qid
+        self.gengtu.set_pending(sender_key(event), qid)
         data = await self.gengtu.download_image(image_url, seconds)
         image = Comp.Image.fromFileSystem(self._image_file(data, "gengtu")) if data else Comp.Image.fromURL(image_url)
         yield event.chain_result([image, Comp.Plain("📝 发送 /答案 你的答案 作答\n💡 猜不出来就只发 /答案 查看答案")])
@@ -777,8 +791,8 @@ class OmniPlugin(Star):
         if not self._on("gengtu"):
             return
         key = sender_key(event)
-        qid = self.gengtu.pending.get(key)
-        if not qid:
+        qid = self.gengtu.get_pending(key)
+        if qid is None:
             yield event.plain_result("ℹ️ 当前没有待作答的题目，请先发送 /梗图 获取题目")
             return
         url, api_key, seconds = self._gengtu_args()
@@ -790,7 +804,7 @@ class OmniPlugin(Star):
                 logger.error(f"[梗图] 获取答案失败: {exc}")
                 correct_answer = None
             if correct_answer:
-                self.gengtu.pending.pop(key, None)
+                self.gengtu.pop_pending(key)
                 yield event.plain_result(f"💡 正确答案：{correct_answer}\n再来一题：/梗图")
             else:
                 yield event.plain_result("❌ 无法获取正确答案，请稍后重试")
@@ -804,7 +818,7 @@ class OmniPlugin(Star):
         if correct is None:
             yield event.plain_result(message)
         elif correct:
-            self.gengtu.pending.pop(key, None)
+            self.gengtu.pop_pending(key)
             yield event.plain_result("✅ 回答正确！" + (f"\n📘 正确答案：{correct_answer}" if correct_answer else ""))
         else:
             yield event.plain_result("❌ 回答不正确！再想想，或只发 /答案 查看答案")
@@ -1213,12 +1227,15 @@ class OmniPlugin(Star):
         text = (event.message_str or "").strip()
         if text == "赞我":
             targets = [str(event.get_sender_id())]
-        elif zanwo.LIKE_OTHERS.fullmatch(zanwo.AT_TEXT.sub("", text).strip()):
+        elif zanwo.LIKE_OTHERS.fullmatch(zanwo.plain_text_without_at(event)):
             self_id = str(event.get_self_id())
-            targets = [
-                str(seg.qq) for seg in event.get_messages()
-                if isinstance(seg, Comp.At) and str(seg.qq) not in (self_id, "all")
-            ]
+            targets = list(
+                dict.fromkeys(
+                    str(seg.qq)
+                    for seg in event.get_messages()
+                    if isinstance(seg, Comp.At) and str(seg.qq) not in (self_id, "all")
+                )
+            )
         else:
             targets = []  # “赞同@某人的看法”之类的话不点赞
         if not targets:
@@ -1253,7 +1270,11 @@ class OmniPlugin(Star):
         if not isinstance(options, list):
             options = list(box.DEFAULT_DISPLAY_OPTIONS)
         desensitize = bool(cfg.get("desensitize", True))
-        recall_time = max(0, int(cfg.get("recall_time", 10) or 0))
+        raw_recall = cfg.get("recall_time", 10)
+        try:
+            recall_time = max(0, int(10 if raw_recall is None or raw_recall == "" else raw_recall))
+        except (TypeError, ValueError):
+            recall_time = 10
         return options, desensitize, recall_time
 
     async def _send_box_result(self, event: AstrMessageEvent, result: box.BoxResult) -> None:
@@ -1286,7 +1307,12 @@ class OmniPlugin(Star):
                 reason = f"{'、'.join(denied)} 受信息保护，无法查询"
             await event.send(event.plain_result(reason))
         elif not targets and has_explicit:
-            await event.send(event.plain_result("没有识别到 QQ 号，用法：/盒 [@某人/QQ号]"))
+            self_id = str(event.get_self_id() or "")
+            rest_tokens = [tok.lstrip("@") for tok in command_rest(event).split()]
+            if self_id and self_id in rest_tokens:
+                await event.send(event.plain_result("不能查询 Bot 自身的资料"))
+            else:
+                await event.send(event.plain_result("没有识别到 QQ 号，用法：/盒 [@某人/QQ号]"))
         if not targets:
             event.stop_event()
             return
@@ -1437,7 +1463,7 @@ class OmniPlugin(Star):
 
     # ------------------------------------------------------------ 系统状态
 
-    @filter.command("状态", alias={"状态查询"})
+    @filter.command("status")
     async def status_cmd(self, event: AstrMessageEvent):
         """查看系统运行状态图：CPU、内存、磁盘、网络与运行时长"""
         if not self._on("status"):

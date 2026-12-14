@@ -83,7 +83,9 @@ async def fetch_image_from_api(url: str, *, params: dict | None = None, seconds:
     status, ctype, body = await fetch(url, params=params, seconds=seconds)
     if status != 200:
         raise RuntimeError(f"接口返回 HTTP {status}")
-    if ctype.startswith("image/") or body[:4] in (b"\x89PNG", b"RIFF", b"GIF8") or body[:2] == b"\xff\xd8":
+    if not body:
+        raise RuntimeError("接口返回空内容")
+    if ctype.lower().startswith("image/") or body[:4] in (b"\x89PNG", b"RIFF", b"GIF8") or body[:2] == b"\xff\xd8":
         return body
     try:
         data = json.loads(body.decode("utf-8", errors="ignore"))
@@ -169,9 +171,16 @@ class ImageWaiter:
     def __init__(self):
         self._pending: dict[str, tuple[float, float]] = {}
 
+    def _prune(self, now: float) -> None:
+        expired = [k for k, (deadline, seconds) in self._pending.items() if now > deadline + seconds]
+        for k in expired:
+            self._pending.pop(k, None)
+
     def start(self, event: Any, seconds: float) -> None:
+        now = time.monotonic()
+        self._prune(now)
         seconds = max(5.0, float(seconds or 60))
-        self._pending[sender_key(event)] = (time.monotonic() + seconds, seconds)
+        self._pending[sender_key(event)] = (now + seconds, seconds)
 
     def cancel(self, event: Any) -> None:
         self._pending.pop(sender_key(event), None)
@@ -181,12 +190,13 @@ class ImageWaiter:
 
         超时后再等一个同样长的时间段内发图才提示“超时了”，更晚发的图当作普通消息，不再打扰。
         """
+        now = time.monotonic()
+        self._prune(now)
         key = sender_key(event)
         entry = self._pending.get(key)
         if entry is None:
             return "none"
         deadline, seconds = entry
-        now = time.monotonic()
         if now <= deadline:
             return "waiting"
         self._pending.pop(key, None)

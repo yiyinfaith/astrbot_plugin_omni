@@ -226,8 +226,11 @@ class OmniPlugin(Star):
                 await self._command_query.remind_plugin_status(event, req)
             except Exception as exc:
                 logger.debug(f"[综合插件] 注入指令查询提示失败: {exc}")
-        # 会话里开始新的对话后，之前回退的内容不能再恢复，否则顺序会乱
-        self.rewinder.drop(event.unified_msg_origin)
+        # 会话里开始新的对话后，之前回退的内容不能再恢复，并顺手清理废弃的旧分支
+        try:
+            await self.rewinder.drop_and_cleanup(self._conversations(), event.unified_msg_origin)
+        except Exception:
+            self.rewinder.drop(event.unified_msg_origin)
         tool_set = getattr(req, "func_tool", None)
         if tool_set is not None:
             for feature, names in FEATURE_TOOLS.items():

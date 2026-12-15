@@ -1,5 +1,10 @@
 # 更新日志
 
+## v1.1.20
+
+- 对话回退（`/回退`）与恢复（`/取消回退`）重构为使用 AstrBot 合规对话管理接口（`new_conversation`、`add_message_pair`、`append_message`、`switch_conversation`、`delete_conversation`），彻底移除对底层 `update_conversation(..., history=...)` 的调用。
+- 恢复时直接切回原封不动的原始会话并清理临时回退分支，无损保留工具调用等完整历史；连续回退或新发起对话时自动清理不再需要的临时分支。
+
 ## v1.1.17
 
 - 修复带唤醒前缀的 `/赞@某人` 没有反应。

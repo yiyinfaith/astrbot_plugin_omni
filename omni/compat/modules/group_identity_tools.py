@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from typing import Any
 
+from ...common import today as beijing_today
 from .identity_metadata import (
     ROLE_NAME_MAP,
     fetch_user_birthday,
@@ -21,19 +22,11 @@ from .identity_metadata import (
 try:
     from astrbot.api import FunctionTool
 except Exception:  # pragma: no cover
-    FunctionTool = None  # type: ignore[assignment]
+    FunctionTool = object  # type: ignore[assignment,misc]
 
 
-GROUP_MEMBER_TOOL_NAME = "omni_query_group_member_identity"
-GROUP_MANAGEMENT_TOOL_NAME = "omni_query_group_management_identity"
-GROUP_MEMBER_BIRTHDAY_TOOL_NAME = "omni_query_group_member_birthday"
-GROUP_UPCOMING_BIRTHDAYS_TOOL_NAME = "omni_query_group_upcoming_birthdays"
-GROUP_IDENTITY_TOOL_NAMES = (
-    GROUP_MEMBER_TOOL_NAME,
-    GROUP_MANAGEMENT_TOOL_NAME,
-    GROUP_MEMBER_BIRTHDAY_TOOL_NAME,
-    GROUP_UPCOMING_BIRTHDAYS_TOOL_NAME,
-)
+GROUP_IDENTITY_TOOL_NAME = "query_group_identity"
+GROUP_IDENTITY_TOOL_NAMES = (GROUP_IDENTITY_TOOL_NAME,)
 GROUP_MANAGEMENT_SCOPES = {"all", "owner", "admin"}
 GROUP_MEMBER_CANDIDATE_LIMIT = 8
 GROUP_BIRTHDAY_LOOKUP_CONCURRENCY = 5
@@ -70,10 +63,7 @@ class GroupIdentityToolsModule:
 
         try:
             add_llm_tools(
-                QueryGroupMemberIdentityTool(logger=self.logger),
-                QueryGroupManagementIdentityTool(logger=self.logger),
-                QueryGroupMemberBirthdayTool(logger=self.logger),
-                QueryGroupUpcomingBirthdaysTool(logger=self.logger),
+                QueryGroupIdentityTool(logger=self.logger),
             )
         except Exception as exc:
             self._log(
@@ -110,266 +100,68 @@ class GroupIdentityToolsModule:
             log(*args)
 
 
-if FunctionTool is not None:
-
-    @dataclass
-    class QueryGroupMemberIdentityTool(FunctionTool):  # type: ignore[misc]
-        logger: Any = None
-        name: str = GROUP_MEMBER_TOOL_NAME
-        description: str = (
-            "查询当前群内某个成员的群身份、群等级、专属头衔和昵称信息。"
-            "只有用户询问群身份、群头衔、群等级、群主、管理员或某个群友身份时才调用。"
-            "只能查询当前会话所在群，不支持跨群查询。"
-        )
-        parameters: dict[str, Any] = field(
-            default_factory=lambda: {
-                "type": "object",
-                "properties": {
-                    "target": {
-                        "type": "string",
-                        "description": (
-                            "要查询的成员，可以是 QQ 号、@ 文本、群昵称或账号昵称；"
-                            "留空表示查询本轮发言人。"
-                        ),
-                    },
+@dataclass
+class QueryGroupIdentityTool(FunctionTool):  # type: ignore[misc]
+    logger: Any = None
+    name: str = GROUP_IDENTITY_TOOL_NAME
+    description: str = (
+        "查询当前 QQ 群的成员身份、群主和管理员、成员生日或近期过生日的人。"
+        "只有用户询问这些信息时才调用；不支持跨群查询，不会返回生日年份。"
+    )
+    parameters: dict[str, Any] = field(
+        default_factory=lambda: {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["member", "management", "birthday", "upcoming_birthdays"],
+                    "description": (
+                        "member 查询某个成员的身份、群等级、专属头衔和昵称；"
+                        "management 查询群主和管理员；birthday 查询某个成员的生日；"
+                        "upcoming_birthdays 查询未来一段时间内过生日的成员。"
+                    ),
+                },
+                "target": {
+                    "type": "string",
+                    "description": (
+                        "member 和 birthday 使用：QQ 号、@ 文本、群昵称或账号昵称；"
+                        "留空表示本轮发言人。"
+                    ),
+                },
+                "scope": {
+                    "type": "string",
+                    "description": (
+                        "management 使用：all 群主和管理员（默认），owner 只查群主，"
+                        "admin 只查管理员。"
+                    ),
+                },
+                "days": {
+                    "type": "integer",
+                    "description": "upcoming_birthdays 使用：向后查询的天数，包含今天，1 到 366，默认 7。",
                 },
             },
-        )
+            "required": ["action"],
+        },
+    )
 
-        async def run(self, event: Any, target: str = "") -> str:
-            return await query_group_member_identity(
-                event,
-                target=target,
-                logger=self.logger,
-            )
-
-
-    @dataclass
-    class QueryGroupManagementIdentityTool(FunctionTool):  # type: ignore[misc]
-        logger: Any = None
-        name: str = GROUP_MANAGEMENT_TOOL_NAME
-        description: str = (
-            "查询当前群的群主和管理员信息。"
-            "只有用户询问群主是谁、管理员是谁、群管理身份时才调用。"
-            "只能查询当前会话所在群，不支持跨群查询。"
-        )
-        parameters: dict[str, Any] = field(
-            default_factory=lambda: {
-                "type": "object",
-                "properties": {
-                    "scope": {
-                        "type": "string",
-                        "description": (
-                            "查询范围：all 查询群主和管理员，owner 只查询群主，"
-                            "admin 只查询管理员。"
-                        ),
-                    },
-                },
-            },
-        )
-
-        async def run(self, event: Any, scope: str = "all") -> str:
-            return await query_group_management_identity(
-                event,
-                scope=scope,
-                logger=self.logger,
-            )
-
-
-    @dataclass
-    class QueryGroupMemberBirthdayTool(FunctionTool):  # type: ignore[misc]
-        logger: Any = None
-        name: str = GROUP_MEMBER_BIRTHDAY_TOOL_NAME
-        description: str = (
-            "查询当前群内某个成员的生日月日。"
-            "只有用户询问群友生日、某个人生日或群成员生日时才调用。"
-            "只能查询当前会话所在群，不支持跨群查询；不会返回生日年份。"
-        )
-        parameters: dict[str, Any] = field(
-            default_factory=lambda: {
-                "type": "object",
-                "properties": {
-                    "target": {
-                        "type": "string",
-                        "description": (
-                            "要查询的成员，可以是 QQ 号、@ 文本、群昵称或账号昵称；"
-                            "留空表示查询本轮发言人。"
-                        ),
-                    },
-                },
-            },
-        )
-
-        async def run(self, event: Any, target: str = "") -> str:
-            return await query_group_member_birthday(
-                event,
-                target=target,
-                logger=self.logger,
-            )
-
-
-    @dataclass
-    class QueryGroupUpcomingBirthdaysTool(FunctionTool):  # type: ignore[misc]
-        logger: Any = None
-        name: str = GROUP_UPCOMING_BIRTHDAYS_TOOL_NAME
-        description: str = (
-            "查询当前群未来一段时间内过生日的成员。"
-            "只有用户询问最近、未来或接下来多少天内有没有群友生日时才调用。"
-            "只能查询当前会话所在群，不支持跨群查询；不会返回生日年份。"
-            "days 默认 7 天，允许 1 到 366 天。"
-        )
-        parameters: dict[str, Any] = field(
-            default_factory=lambda: {
-                "type": "object",
-                "properties": {
-                    "days": {
-                        "type": "integer",
-                        "description": (
-                            "向后查询的天数，包含今天；默认 7，范围 1 到 366。"
-                            "非法输入会按默认 7 天处理。"
-                        ),
-                    },
-                },
-            },
-        )
-
-        async def run(self, event: Any, days: int = 7) -> str:
-            return await query_group_upcoming_birthdays(
-                event,
-                days=days,
-                logger=self.logger,
-            )
-
-
-else:
-
-    @dataclass
-    class QueryGroupMemberIdentityTool:
-        logger: Any = None
-        name: str = GROUP_MEMBER_TOOL_NAME
-        description: str = (
-            "查询当前群内某个成员的群身份、群等级、专属头衔和昵称信息。"
-            "只有用户询问群身份、群头衔、群等级、群主、管理员或某个群友身份时才调用。"
-            "只能查询当前会话所在群，不支持跨群查询。"
-        )
-        parameters: dict[str, Any] = field(
-            default_factory=lambda: {
-                "type": "object",
-                "properties": {
-                    "target": {
-                        "type": "string",
-                        "description": (
-                            "要查询的成员，可以是 QQ 号、@ 文本、群昵称或账号昵称；"
-                            "留空表示查询本轮发言人。"
-                        ),
-                    },
-                },
-            },
-        )
-
-        async def run(self, event: Any, target: str = "") -> str:
-            return await query_group_member_identity(
-                event,
-                target=target,
-                logger=self.logger,
-            )
-
-
-    @dataclass
-    class QueryGroupManagementIdentityTool:
-        logger: Any = None
-        name: str = GROUP_MANAGEMENT_TOOL_NAME
-        description: str = (
-            "查询当前群的群主和管理员信息。"
-            "只有用户询问群主是谁、管理员是谁、群管理身份时才调用。"
-            "只能查询当前会话所在群，不支持跨群查询。"
-        )
-        parameters: dict[str, Any] = field(
-            default_factory=lambda: {
-                "type": "object",
-                "properties": {
-                    "scope": {
-                        "type": "string",
-                        "description": (
-                            "查询范围：all 查询群主和管理员，owner 只查询群主，"
-                            "admin 只查询管理员。"
-                        ),
-                    },
-                },
-            },
-        )
-
-        async def run(self, event: Any, scope: str = "all") -> str:
-            return await query_group_management_identity(
-                event,
-                scope=scope,
-                logger=self.logger,
-            )
-
-
-    @dataclass
-    class QueryGroupMemberBirthdayTool:
-        logger: Any = None
-        name: str = GROUP_MEMBER_BIRTHDAY_TOOL_NAME
-        description: str = (
-            "查询当前群内某个成员的生日月日。"
-            "只有用户询问群友生日、某个人生日或群成员生日时才调用。"
-            "只能查询当前会话所在群，不支持跨群查询；不会返回生日年份。"
-        )
-        parameters: dict[str, Any] = field(
-            default_factory=lambda: {
-                "type": "object",
-                "properties": {
-                    "target": {
-                        "type": "string",
-                        "description": (
-                            "要查询的成员，可以是 QQ 号、@ 文本、群昵称或账号昵称；"
-                            "留空表示查询本轮发言人。"
-                        ),
-                    },
-                },
-            },
-        )
-
-        async def run(self, event: Any, target: str = "") -> str:
-            return await query_group_member_birthday(
-                event,
-                target=target,
-                logger=self.logger,
-            )
-
-
-    @dataclass
-    class QueryGroupUpcomingBirthdaysTool:
-        logger: Any = None
-        name: str = GROUP_UPCOMING_BIRTHDAYS_TOOL_NAME
-        description: str = (
-            "查询当前群未来一段时间内过生日的成员。"
-            "只有用户询问最近、未来或接下来多少天内有没有群友生日时才调用。"
-            "只能查询当前会话所在群，不支持跨群查询；不会返回生日年份。"
-            "days 默认 7 天，允许 1 到 366 天。"
-        )
-        parameters: dict[str, Any] = field(
-            default_factory=lambda: {
-                "type": "object",
-                "properties": {
-                    "days": {
-                        "type": "integer",
-                        "description": (
-                            "向后查询的天数，包含今天；默认 7，范围 1 到 366。"
-                            "非法输入会按默认 7 天处理。"
-                        ),
-                    },
-                },
-            },
-        )
-
-        async def run(self, event: Any, days: int = 7) -> str:
-            return await query_group_upcoming_birthdays(
-                event,
-                days=days,
-                logger=self.logger,
-            )
+    async def run(
+        self,
+        event: Any,
+        action: str = "member",
+        target: str = "",
+        scope: str = "all",
+        days: int = GROUP_UPCOMING_BIRTHDAY_DEFAULT_DAYS,
+    ) -> str:
+        action = str(action or "").strip().lower() or "member"
+        if action == "member":
+            return await query_group_member_identity(event, target=target, logger=self.logger)
+        if action == "management":
+            return await query_group_management_identity(event, scope=scope, logger=self.logger)
+        if action == "birthday":
+            return await query_group_member_birthday(event, target=target, logger=self.logger)
+        if action == "upcoming_birthdays":
+            return await query_group_upcoming_birthdays(event, days=days, logger=self.logger)
+        return format_tool_result({"ok": False, "error": "invalid_action"})
 
 
 async def query_group_member_identity(
@@ -515,7 +307,7 @@ async def query_group_upcoming_birthdays(
         context,
         target_members,
         normalized_days,
-        today or date.today(),
+        today or beijing_today(),
         logger=logger,
     )
     payload: dict[str, Any] = {
@@ -726,8 +518,8 @@ def normalize_upcoming_days(days: Any) -> int:
     if isinstance(days, bool):
         return GROUP_UPCOMING_BIRTHDAY_DEFAULT_DAYS
     try:
-        number = int(days)
-    except (TypeError, ValueError):
+        number = int(float(days))
+    except (TypeError, ValueError, OverflowError):
         return GROUP_UPCOMING_BIRTHDAY_DEFAULT_DAYS
     if not 1 <= number <= GROUP_UPCOMING_BIRTHDAY_MAX_DAYS:
         return GROUP_UPCOMING_BIRTHDAY_DEFAULT_DAYS

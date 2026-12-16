@@ -7,10 +7,10 @@ import hashlib
 import math
 import operator
 import random
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from fractions import Fraction
 
-BEIJING = timezone(timedelta(hours=8))
+from .common import BEIJING
 
 FORTUNE_DESCRIPTIONS = (
     (1, 10, "今天是不太顺利的一天，建议多加小心！"),
@@ -148,6 +148,15 @@ def _eval(node):
     raise ValueError("只支持数字、+ - * / // % **、括号、比较和常用数学函数")
 
 
+def _exact_decimal(value: Fraction) -> str:
+    """能写成有限小数（最多 15 位）时返回精确结果，否则返回空。"""
+    places = next((n for n in range(1, 16) if 10**n % value.denominator == 0), 0)
+    if not places or abs(value) >= 10**30:
+        return ""
+    whole, part = divmod(abs(value.numerator) * (10**places // value.denominator), 10**places)
+    return f"{'-' if value < 0 else ''}{whole}.{part:0{places}d}"
+
+
 def _fmt(value) -> str:
     if isinstance(value, bool):
         return "成立" if value else "不成立"
@@ -160,6 +169,8 @@ def _fmt(value) -> str:
                 return str(value.numerator)
             sign = "-" if value < 0 else ""
             return f"{sign}{digits[0]}.{digits[1:10].rstrip('0') or '0'}e+{len(digits) - 1}"
+        if exact := _exact_decimal(value):
+            return exact
         try:
             value = float(value)
         except OverflowError:
@@ -167,8 +178,10 @@ def _fmt(value) -> str:
     if isinstance(value, float):
         if not math.isfinite(value):
             raise ValueError("结果不是有限数")
-        text = f"{value:.10g}"
-        return text
+        # 大数也要留几位小数，固定 10 位有效数字会把金额抹成整数
+        size = abs(value)
+        digits = min(15, int(math.log10(size)) + 5) if 1e6 <= size < 1e15 else 10
+        return f"{value:.{digits}g}"
     return str(value)
 
 

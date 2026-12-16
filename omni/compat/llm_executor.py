@@ -1,6 +1,5 @@
 import copy
 
-import inspect
 
 import json
 
@@ -139,12 +138,12 @@ class LLMExecutorCore:
     让 LLM 能够代理执行普通插件指令，或以 Bot 自身执行指令，实现自然语言到指令的转换。
 
     【设计理念】
-    - 查询指令名由 search_command 工具负责
+    - 查询指令名由 query_commands 工具负责
     - 执行指令由 execute_command 工具负责
 
     【工作流程示例】
     1. 用户说："帮我钓鱼"
-    2. LLM 可能先调用 search_command(keyword="钓鱼") 确认指令存在
+    2. LLM 可能先调用 query_commands(keyword="钓鱼") 确认指令存在
     3. LLM 调用 execute_command(command="钓鱼") 执行指令
     4. 插件执行指令并返回结果
     5. LLM 组织自然语言回复用户
@@ -865,125 +864,13 @@ class LLMExecutorCore:
                         logger.warning(f'添加 At 组件失败 (QQ: {qq}): {e}')
         return components
 
-    def _build_handler_call(self, handler: Any, event: Any, args_str: str):
-        """根据 handler(event, ...) 的签名，把 args_str 尽量解析成真正的形参。
-
-        规则（偏保守）：
-        - event 后面的每个参数：
-          - 标注为 int/float/bool：吃 1 个 token 并做类型转换
-          - 其他（含 str/Union/未标注）：默认把“剩余 token”合并成一个字符串（更符合改名/公告这类指令）
-        """
-        try:
-            sig = inspect.signature(handler)
-            params = list(sig.parameters.values())
-            if not params:
-                return ([event], {})
-            tokens = args_str.split() if args_str else []
-            pos_args = [event]
-            kw_args = {}
-            i = 1
-            t = 0
-            while i < len(params):
-                p = params[i]
-                if p.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD):
-                    if t < len(tokens):
-                        pos_args.append(' '.join(tokens[t:]))
-                    break
-                ann = p.annotation
-                ann_s = str(ann)
-
-                def is_int_ann():
-                    return ann is int or ('int' in ann_s and 'float' not in ann_s and ('bool' not in ann_s) and ('str' not in ann_s))
-
-                def is_float_ann():
-                    return ann is float or ('float' in ann_s and 'str' not in ann_s)
-
-                def is_bool_ann():
-                    return ann is bool or ('bool' in ann_s and 'str' not in ann_s)
-                if t >= len(tokens):
-                    break
-                tok = tokens[t]
-                if is_int_ann():
-                    if re.fullmatch('[+-]?\\d+', tok):
-                        pos_args.append(int(tok))
-                        t += 1
-                    else:
-                        break
-                elif is_float_ann():
-                    if re.fullmatch('[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)', tok):
-                        pos_args.append(float(tok))
-                        t += 1
-                    else:
-                        break
-                elif is_bool_ann():
-                    vv = tok.strip().lower()
-                    mapping = {'true': True, 'false': False, '1': True, '0': False, 'yes': True, 'no': False, 'on': True, 'off': False, '开启': True, '关闭': False, '开': True, '关': False, '是': True, '否': False}
-                    if vv in mapping:
-                        pos_args.append(mapping[vv])
-                        t += 1
-                    else:
-                        break
-                else:
-                    pos_args.append(' '.join(tokens[t:]))
-                    t = len(tokens)
-                i += 1
-            return (pos_args, kw_args)
-        except Exception:
-            return ([event], {})
-
-    def _coerce_first_arg_by_annotation(self, handler: Any, args: str) -> str:
-        """把 args 的第一个 token 按 handler 签名尽量转成 int/float/bool。
-
-        解决执行器只传字符串，导致下游用 isinstance(x, int/float/bool) 判断失败的问题。
-        """
-        try:
-            if not args:
-                return args
-            tokens = args.split()
-            if not tokens:
-                return args
-            sig = inspect.signature(handler)
-            params = list(sig.parameters.values())
-            if len(params) < 2:
-                return args
-            ann = params[1].annotation
-            if ann is inspect._empty:
-                return args
-            s = str(ann)
-            kind = None
-            if ann is int or ('int' in s and 'float' not in s and ('bool' not in s) and ('str' not in s)):
-                kind = 'int'
-            elif ann is float or ('float' in s and 'str' not in s):
-                kind = 'float'
-            elif ann is bool or ('bool' in s and 'str' not in s):
-                kind = 'bool'
-            else:
-                return args
-            v = tokens[0]
-            if kind == 'int':
-                if not re.fullmatch('[+-]?\\d+', v):
-                    return args
-                tokens[0] = str(int(v))
-            elif kind == 'float':
-                if not re.fullmatch('[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)', v):
-                    return args
-                tokens[0] = str(float(v))
-            elif kind == 'bool':
-                vv = v.strip().lower()
-                mapping = {'true': True, 'false': False, '1': True, '0': False, 'yes': True, 'no': False, 'on': True, 'off': False, '开启': True, '关闭': False, '开': True, '关': False, '是': True, '否': False}
-                if vv not in mapping:
-                    return args
-                tokens[0] = 'true' if mapping[vv] else 'false'
-            return ' '.join(tokens)
-        except Exception:
-            return args
 
     async def execute_command(self, event: AstrMessageEvent, **kwargs) -> CallToolResult:
         """🎮 执行 AstrBot 指令
 
         当用户明确要求 Bot 帮忙使用某个 AstrBot 功能时，使用此工具执行对应指令。
         用户手动执行时应使用当前会话配置的指令前缀。
-        必须先确定指令是否存在，先使用 search_command 查询。
+        必须先确定指令是否存在，先使用 query_commands 查询。
 
         【普通非管理员指令】
         - 普通指令可以按用户意图正常执行。
@@ -1034,13 +921,11 @@ class LLMExecutorCore:
             return json.dumps({'success': False, 'error': f'无法从工具上下文识别消息事件，收到对象类型: {self._describe_event_like(original_event)}'}, ensure_ascii=False)
         command = str(kwargs.get('command') or '').strip()
         args = str(kwargs.get('args') or '').strip()
-        at_qq_list = kwargs.get('at_user_id_list')
-        if at_qq_list is None:
-            at_qq_list = kwargs.get('at_qq_list', [])
+        at_qq_list = kwargs.get('at_user_id_list') or kwargs.get('at_qq_list') or []
         if isinstance(at_qq_list, (str, int)):
-            at_qq_list = [str(at_qq_list)]
-        else:
-            at_qq_list = [str(user_id) for user_id in at_qq_list or []]
+            # 模型偶尔把列表写成用逗号隔开的字符串
+            at_qq_list = re.split(r'[,，;；\s]+', str(at_qq_list))
+        at_qq_list = [uid for uid in (str(item).strip() for item in at_qq_list) if uid]
         reply_image_url = str(kwargs.get('reply_image_url') or '').strip()
         # 模型偶尔把布尔值写成字符串，"false" 不能当成真值，否则会以 Bot 身份执行
         as_bot = kwargs.get('as_bot', False)

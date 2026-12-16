@@ -9,7 +9,6 @@ import asyncio
 import json
 import random
 import time
-from datetime import datetime
 from pathlib import Path
 
 import astrbot.api.message_components as Comp
@@ -48,6 +47,7 @@ from .omni.common import (
     message_images,
     section,
     sender_key,
+    today,
 )
 from .omni.gengtu import Gengtu
 from .omni.safebooru import Safebooru
@@ -60,16 +60,12 @@ from .omni.compat.modules.group_identity_tools import GROUP_IDENTITY_TOOL_NAMES,
 # 关闭某个功能时，从 LLM 请求里移除它的函数工具
 FEATURE_TOOLS = {
     "calculate": ("calculate",),
-    "math_plotter": ("plot_2d", "plot_3d", "plot_vectors"),
+    "math_plotter": ("plot_math",),
     "sensoji": ("explain_fortune",),
     "weather": ("get_weather",),
     "llm_tools": (
         "execute_command",
-        "list_executable_commands",
-        "search_command",
-        "get_command_detail",
-        "get_plugin_status",
-        "list_plugin_commands",
+        "query_commands",
     ),
 }
 # 处理函数 -> 所属功能。功能关闭时把这些指令设为禁用，不再被匹配，也不会出现在指令列表里
@@ -482,7 +478,7 @@ class OmniPlugin(Star):
 
     @filter.llm_tool(name="execute_command")
     async def execute_command(self, event: AstrMessageEvent, **kwargs):
-        """让 LLM 按当前会话权限执行 AstrBot 指令。
+        """让 LLM 按当前会话权限执行 AstrBot 指令。不确定指令名时先用 query_commands 搜索。
 
         Args:
             command(string): 要执行的指令名，不含前缀。
@@ -496,61 +492,37 @@ class OmniPlugin(Star):
             return json.dumps({"success": False, "error": "LLM 指令工具已关闭"}, ensure_ascii=False)
         return await self._llm_executor.execute_command(event, **kwargs)
 
-    @filter.llm_tool(name="list_executable_commands")
-    async def list_executable_commands(self, event: AstrMessageEvent, **kwargs):
-        """列出当前可由 LLM 执行的指令。
+    @filter.llm_tool(name="query_commands")
+    async def query_commands(
+        self, event: AstrMessageEvent, action: str = "search", keyword: str = "", enabled_only: bool = False
+    ) -> str:
+        """查询当前 Bot 配置里的指令和插件。回答有哪些插件、某插件是否启用、有什么功能时用 plugins，以查询结果为准；搜索不到指令不代表插件不存在或未启用。
 
         Args:
-            category(string): 可选，按插件名筛选，留空列出全部。
-        """
-        if not self._on("llm_tools"):
-            return json.dumps({"success": False, "error": "LLM 指令工具已关闭"}, ensure_ascii=False)
-        return await self._llm_executor.list_executable_commands(event, **kwargs)
-
-    @filter.llm_tool(name="search_command")
-    async def search_command(self, event: AstrMessageEvent, **kwargs):
-        """搜索当前 Bot 配置中可用的指令。
-
-        Args:
-            keyword(string): 功能词、插件名、指令名或别名。
+            action(string): search 按关键词搜索指令（结果已含描述和别名，通常够用），detail 查询一条指令的详细用法，executable 列出 execute_command 能执行的指令，plugins 查询插件的安装与启用状态，plugin_commands 列出插件提供的指令
+            keyword(string): search 为功能词、插件名、指令名或别名（必填）；detail 为指令名（必填）；executable、plugins、plugin_commands 为插件名，留空表示全部
+            enabled_only(boolean): 只用于 plugins，true 时只列出当前配置启用的插件
         """
         if not self._on("llm_tools"):
             return json.dumps({"success": False, "message": "指令查询工具已关闭"}, ensure_ascii=False)
-        return await self._command_query.search_command(event, **kwargs)
-
-    @filter.llm_tool(name="get_command_detail")
-    async def get_command_detail(self, event: AstrMessageEvent, **kwargs):
-        """查询一条指令的详细用法。
-
-        Args:
-            command_name(string): 指令名，可带或不带前缀。
-        """
-        if not self._on("llm_tools"):
-            return json.dumps({"success": False, "message": "指令查询工具已关闭"}, ensure_ascii=False)
-        return await self._command_query.get_command_detail(event, **kwargs)
-
-    @filter.llm_tool(name="get_plugin_status")
-    async def get_plugin_status(self, event: AstrMessageEvent, plugin_name: str = "", enabled_only: bool = False):
-        """查询当前 Bot 配置里的插件状态。
-
-        Args:
-            plugin_name(string): 可选的插件名称，留空查询全部。
-            enabled_only(boolean): 只返回当前配置启用的插件。
-        """
-        if not self._on("llm_tools"):
-            return json.dumps({"success": False, "message": "指令查询工具已关闭"}, ensure_ascii=False)
-        return await self._command_query.get_plugin_status(event, plugin_name, enabled_only)
-
-    @filter.llm_tool(name="list_plugin_commands")
-    async def list_plugin_commands(self, event: AstrMessageEvent, **kwargs):
-        """列出当前 Bot 配置中插件提供的指令。
-
-        Args:
-            plugin_name(string): 可选插件名称，留空列出全部插件。
-        """
-        if not self._on("llm_tools"):
-            return json.dumps({"success": False, "message": "指令查询工具已关闭"}, ensure_ascii=False)
-        return await self._command_query.list_plugin_commands(event, **kwargs)
+        action, keyword = str(action or "").strip().lower() or "search", str(keyword or "").strip()
+        query = self._command_query
+        if action == "search":
+            return await query.search_command(event, keyword=keyword)
+        if action == "detail":
+            return await query.get_command_detail(event, command_name=keyword)
+        if action == "executable":
+            return await self._llm_executor.list_executable_commands(event, category=keyword)
+        if action == "plugins":
+            # 模型偶尔把布尔值写成字符串
+            only = enabled_only if isinstance(enabled_only, bool) else str(enabled_only).strip().lower() == "true"
+            return await query.get_plugin_status(event, keyword, only)
+        if action == "plugin_commands":
+            return await query.list_plugin_commands(event, plugin_name=keyword)
+        return json.dumps(
+            {"success": False, "message": "action 只能是 search / detail / executable / plugins / plugin_commands"},
+            ensure_ascii=False,
+        )
 
     # ------------------------------------------------------------ 今日人品
 
@@ -1090,71 +1062,35 @@ class OmniPlugin(Star):
             await event.send(chain)
         return text
 
-    @filter.llm_tool(name="plot_2d")
-    async def plot_2d(
+    @filter.llm_tool(name="plot_math")
+    async def plot_math(
         self, event: AstrMessageEvent, type: str, expression: str, x_range: str = "", y_range: str = "",
-        t_range: str = "", title: str = "", xlabel: str = "", ylabel: str = "",
+        z_range: str = "", t_range: str = "", phi_range: str = "", scalar: float = 2.0, title: str = "",
+        xlabel: str = "", ylabel: str = "", zlabel: str = "",
     ) -> str:
-        """绘制二维数学图像并直接发给用户。讲解函数、方程、曲线时调用。
+        """绘制数学图像并直接发给用户。讲解函数、方程、曲线、曲面、向量时调用。
 
         Args:
-            type(string): 图像类型：function（y=f(x)，可多条对比）、implicit（隐式方程 F(x,y)=0）、polar（极坐标 r=f(theta)）、parametric（参数方程）、vector_field（二维矢量场）
-            expression(string): 表达式，多个用分号分隔。function 如 "sin(x)" 或 "sin(x);x**2"；implicit 如 "x**2+y**2=1"；polar 如 "1+cos(theta)"；parametric 为 "x(t);y(t)" 如 "cos(t);sin(t)"；vector_field 为 "Fx;Fy" 如 "-y;x"。支持 sin cos tan exp log sqrt abs pi
+            type(string): 图像类型。二维：function（y=f(x)）、implicit（F(x,y)=0）、polar（r=f(theta)）、parametric（参数方程）、vector_field（矢量场）；三维：surface（z=f(x,y)）、implicit_3d（F(x,y,z)=0）、spherical（r=f(theta,phi)）、parametric_3d（空间曲线）；向量：vector_2d、vector_3d、vector_addition（加法）、vector_scaling（数乘）、basis（基变换）
+            expression(string): 表达式，多个用分号分隔，支持 sin cos tan exp log sqrt abs pi。function、surface 可写多条对比，如 "sin(x);x**2"；implicit 如 "x**2+y**2=1"；polar、spherical 如 "1+cos(theta)"；parametric 如 "cos(t);sin(t)"；parametric_3d 如 "cos(t);sin(t);t/5"；vector_field 为 "Fx;Fy" 如 "-y;x"。vector_2d、vector_3d 每个向量写 "x,y" 或 "起点->终点"，可加 ":颜色:标签"，如 "3,4:red:a;0,0->2,3:blue:b"；vector_addition 如 "1,2;3,1"；vector_scaling 如 "1,3"；basis 如 "(1,1),(1,-1)"
             x_range(string): x 范围 "最小,最大"，如 "-10,10"，可留空
-            y_range(string): y 范围，implicit 和 vector_field 使用，可留空
-            t_range(string): parametric 的 t 范围或 polar 的 theta 范围，可留空
-            title(string): 标题，可留空
-            xlabel(string): x 轴标签，可留空
-            ylabel(string): y 轴标签，可留空
-        """
-        return await self._plot(
-            event, plot_tools.plot_2d, type, expression, x_range, y_range, t_range, title, xlabel, ylabel
-        )
-
-    @filter.llm_tool(name="plot_3d")
-    async def plot_3d(
-        self, event: AstrMessageEvent, type: str, expression: str, x_range: str = "", y_range: str = "",
-        z_range: str = "", t_range: str = "", phi_range: str = "", title: str = "",
-        xlabel: str = "", ylabel: str = "", zlabel: str = "",
-    ) -> str:
-        """绘制三维数学图像并直接发给用户。讲解曲面、空间曲线时调用。
-
-        Args:
-            type(string): 图像类型：surface（曲面 z=f(x,y)，可多个对比）、implicit（隐式曲面 F(x,y,z)=0）、spherical（球坐标 r=f(theta,phi)）、parametric（空间参数曲线）
-            expression(string): 表达式，多个用分号分隔。surface 如 "x**2+y**2" 或 "x**2+y**2;sqrt(x**2+y**2)"；implicit 如 "x**2+y**2+z**2=1"；spherical 如 "1+cos(theta)"；parametric 为 "x(t);y(t);z(t)" 如 "cos(t);sin(t);t/5"
-            x_range(string): x 范围 "最小,最大"，可留空
             y_range(string): y 范围，可留空
-            z_range(string): z 范围，implicit 使用，可留空
-            t_range(string): parametric 的 t 范围或 spherical 的 theta 范围，可留空
+            z_range(string): z 范围，implicit_3d 使用，可留空
+            t_range(string): t 范围，或 polar、spherical 的 theta 范围，可留空
             phi_range(string): spherical 的 phi 范围，可留空
+            scalar(number): vector_scaling 的系数，默认 2
             title(string): 标题，可留空
             xlabel(string): x 轴标签，可留空
             ylabel(string): y 轴标签，可留空
-            zlabel(string): z 轴标签，可留空
+            zlabel(string): z 轴标签，三维图使用，可留空
         """
         return await self._plot(
-            event, plot_tools.plot_3d, type, expression, x_range, y_range, z_range, t_range, phi_range,
-            title, xlabel, ylabel, zlabel,
-        )
-
-    @filter.llm_tool(name="plot_vectors")
-    async def plot_vectors(
-        self, event: AstrMessageEvent, type: str, vectors: str, scalar: float = 2.0, title: str = "",
-        xlabel: str = "", ylabel: str = "", zlabel: str = "",
-    ) -> str:
-        """绘制向量示意图并直接发给用户。讲解向量、向量运算、基变换时调用。
-
-        Args:
-            type(string): 类型：2d（二维向量）、3d（三维向量）、addition（向量加法）、scaling（向量数乘）、basis（基变换）
-            vectors(string): 2d/3d 为向量列表，用分号分隔，每个写 "x,y" 或 "起点->终点"，可加 ":颜色:标签"，如 "3,4:red:a;0,0->2,3:blue:b"；addition 写两个向量 "1,2;3,1"；scaling 写一个向量 "1,3"；basis 写新基 "(1,1),(1,-1)"
-            scalar(number): scaling 的数乘系数，默认 2
-            title(string): 标题，可留空
-            xlabel(string): x 轴标签，可留空
-            ylabel(string): y 轴标签，可留空
-            zlabel(string): z 轴标签，3d 使用，可留空
-        """
-        return await self._plot(
-            event, plot_tools.plot_vectors, type, vectors, scalar, title, xlabel, ylabel, zlabel
+            event, plot_tools.plot_math, type, expression,
+            {
+                "x_range": x_range, "y_range": y_range, "z_range": z_range, "t_range": t_range,
+                "phi_range": phi_range, "scalar": scalar,
+                "title": title, "xlabel": xlabel, "ylabel": ylabel, "zlabel": zlabel,
+            },
         )
 
     # ------------------------------------------------------------ 点赞（仅 aiocqhttp）
@@ -1170,11 +1106,11 @@ class OmniPlugin(Star):
 
     async def _auto_like_subscribed(self, client) -> None:
         cfg = self._zanwo_cfg()
-        today = datetime.now().strftime("%Y-%m-%d")
+        day = str(today())
         users = [str(u) for u in cfg.get("subscribed_users") or []]
-        if not users or cfg.get("zanwo_date") == today:
+        if not users or cfg.get("zanwo_date") == day:
             return
-        cfg["zanwo_date"] = today
+        cfg["zanwo_date"] = day
         self.config.save_config()
         try:
             await zanwo.like_users(client, users)

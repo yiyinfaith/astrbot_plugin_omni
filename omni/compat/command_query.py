@@ -330,7 +330,7 @@ class CommandQueryCore:
         try:
             command_name = kwargs.get('command_name', '')
             if not command_name:
-                return json.dumps({'success': False, 'message': '缺少必需参数: command_name'}, ensure_ascii=False, indent=2)
+                return json.dumps({'success': False, 'message': '请在 keyword 里填写指令名'}, ensure_ascii=False, indent=2)
             logger.info(f'LLM查询指令详情: {command_name}')
             command_name = self._normalize_command(command_name)
             all_commands = await self._get_all_commands(event)
@@ -340,9 +340,10 @@ class CommandQueryCore:
                 return json.dumps({'success': False, 'message': f"未找到指令 '{command_name}'", 'suggestions': [self._replace_prefix(cmd['command']) for cmd in similar]}, ensure_ascii=False, indent=2)
             plugin_name = cmd_info['plugin']
             similar_commands = []
-            for cmd_name, cmd_data in all_commands.items():
-                if cmd_data['plugin'] == plugin_name and cmd_name != cmd_info['command']:
-                    similar_commands.append(cmd_name)
+            for cmd_data in all_commands.values():
+                name = cmd_data['command']
+                if cmd_data['plugin'] == plugin_name and name != cmd_info['command'] and name not in similar_commands:
+                    similar_commands.append(name)
                     if len(similar_commands) >= 3:
                         break
             result = {'success': True, 'command': self._replace_prefix(cmd_info['command']), 'description': cmd_info['description'], 'plugin': cmd_info['plugin'], 'aliases': [self._replace_prefix(alias) for alias in cmd_info['aliases']], 'is_admin': cmd_info.get('is_admin', False), 'command_id': cmd_info.get('command_id', ''), 'similar_commands': [self._replace_prefix(cmd) for cmd in similar_commands]}
@@ -444,14 +445,14 @@ class CommandQueryCore:
             event: The message event identifying the active bot and configuration.
             request: The pending request whose available tools determine the reminder.
         """
-        if not request.func_tool or not any((tool.name == 'get_plugin_status' for tool in request.func_tool.tools)):
+        if not request.func_tool or not any((tool.name == 'query_commands' for tool in request.func_tool.tools)):
             return
         try:
             info = self.context.astrbot_config_mgr.get_conf_info(event.unified_msg_origin)
             scope = json.dumps({'platform_id': event.get_platform_id(), 'platform_type': event.get_platform_name(), 'config_id': info['id'], 'config_name': info['name']}, ensure_ascii=False)
             marker = '[omni_plugin_status]'
             if marker not in (request.system_prompt or ''):
-                request.system_prompt = (request.system_prompt or '') + f'\n\n{marker}\n当前消息所属 Bot 和配置：{scope}。回答插件是否启用、插件清单或自身插件功能前，调用 get_plugin_status获取实时状态；列当前启用插件时传 enabled_only=true。目录存在、README 内容、没有找到指令或旧对话都不能证明启用状态。结果只适用于当前 Bot 与配置，不可套用到其他 Bot。'
+                request.system_prompt = (request.system_prompt or '') + f'\n\n{marker}\n当前消息所属 Bot 和配置：{scope}。回答插件是否启用、插件清单或自身插件功能前，调用 query_commands（action=plugins）获取实时状态；列当前启用插件时传 enabled_only=true。目录存在、README 内容、没有找到指令或旧对话都不能证明启用状态。结果只适用于当前 Bot 与配置，不可套用到其他 Bot。'
         except Exception as e:
             logger.warning(f'无法添加插件状态查询提示: {e}')
 
@@ -484,7 +485,7 @@ class CommandQueryCore:
                     plugin_display_names[pname] = str(cmd_info['plugin_display_name'])
             if not plugin_name:
                 plugin_list = sorted(plugins_dict.keys())
-                return json.dumps({'success': True, 'message': f'当前 Bot 配置中有 {len(plugin_list)} 个插件提供生效指令', 'scope': 'current_session_config_command_catalog', 'complete_plugin_inventory': False, 'plugins': plugin_list, 'hint': '此列表不包含无指令插件；完整清单和启用状态请调用 get_plugin_status。指定 plugin_name 可查看指令。'}, ensure_ascii=False, indent=2)
+                return json.dumps({'success': True, 'message': f'当前 Bot 配置中有 {len(plugin_list)} 个插件提供生效指令', 'scope': 'current_session_config_command_catalog', 'complete_plugin_inventory': False, 'plugins': plugin_list, 'hint': '此列表不包含无指令插件；完整清单和启用状态请用 action=plugins 查询。在 keyword 里填写插件名可查看指令。'}, ensure_ascii=False, indent=2)
             plugin_name_lower = plugin_name.lower()
             matched_plugin = None
             # 精确匹配优先（同时比对插件名和显示名），其次子串匹配
@@ -500,7 +501,7 @@ class CommandQueryCore:
                         matched_plugin = pname
                         break
             if not matched_plugin:
-                return json.dumps({'success': False, 'message': f"当前配置的指令目录中未找到 '{plugin_name}'；请用 get_plugin_status 确认插件状态", 'available_plugins': sorted(plugins_dict.keys())}, ensure_ascii=False, indent=2)
+                return json.dumps({'success': False, 'message': f"当前配置的指令目录中未找到 '{plugin_name}'；请用 action=plugins 确认插件状态", 'available_plugins': sorted(plugins_dict.keys())}, ensure_ascii=False, indent=2)
             commands = plugins_dict[matched_plugin]
             result = {'success': True, 'plugin': matched_plugin, 'command_count': len(commands), 'commands': [{'command': self._replace_prefix(cmd['command']), 'description': cmd['description'], 'aliases': [self._replace_prefix(alias) for alias in cmd['aliases']], 'is_admin': cmd.get('is_admin', False), 'command_id': cmd.get('command_id', '')} for cmd in commands]}
             logger.info(f"找到插件 '{matched_plugin}' 的 {len(commands)} 条指令")

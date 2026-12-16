@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import time
 import uuid
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +18,14 @@ UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
 )
+
+
+BEIJING = timezone(timedelta(hours=8))
+
+
+def today() -> date:
+    """“今天”统一按北京时间算，服务器在别的时区时也在零点换日。"""
+    return datetime.now(BEIJING).date()
 
 
 def section(config: Any, name: str) -> dict:

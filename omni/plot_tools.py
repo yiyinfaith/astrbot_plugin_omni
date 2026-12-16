@@ -1,4 +1,4 @@
-"""绘图函数工具的三个入口：plot_2d / plot_3d / plot_vectors。"""
+"""绘图函数工具 plot_math 的入口，按类型交给二维、三维或向量绘图。"""
 
 from __future__ import annotations
 
@@ -9,6 +9,21 @@ import re
 PLOT_2D_TYPES = ("function", "implicit", "polar", "parametric", "vector_field")
 PLOT_3D_TYPES = ("surface", "implicit", "spherical", "parametric")
 VECTOR_TYPES = ("2d", "3d", "addition", "scaling", "basis")
+
+
+# 工具的 type 参数 -> (分类, 分类里的类型)
+TYPES = {
+    **{kind: ("2d", kind) for kind in PLOT_2D_TYPES},
+    "surface": ("3d", "surface"),
+    "implicit_3d": ("3d", "implicit"),
+    "spherical": ("3d", "spherical"),
+    "parametric_3d": ("3d", "parametric"),
+    "vector_2d": ("vectors", "2d"),
+    "vector_3d": ("vectors", "3d"),
+    "vector_addition": ("vectors", "addition"),
+    "vector_scaling": ("vectors", "scaling"),
+    "basis": ("vectors", "basis"),
+}
 
 
 class SendCapture:
@@ -65,6 +80,24 @@ def _need(parts: list[str], count: int, example: str) -> str | None:
     if len(parts) < count:
         return f"❌ 需要 {count} 个表达式，用分号分隔，例如 \"{example}\"。"
     return None
+
+
+async def plot_math(core, event, kind, expression, options: dict) -> str:
+    group, name = TYPES.get(str(kind or "function").strip().lower(), ("", ""))
+    if not group:
+        return f"❌ 不支持的类型 {kind}，可选：{', '.join(TYPES)}"
+    expression = str(expression or "")
+    text = {key: str(value or "") for key, value in options.items() if key != "scalar"}
+    ranges = [text[key] for key in ("x_range", "y_range")]
+    labels = [text[key] for key in ("title", "xlabel", "ylabel")]
+    if group == "2d":
+        return await plot_2d(core, event, name, expression, *ranges, text["t_range"], *labels)
+    if group == "3d":
+        return await plot_3d(
+            core, event, name, expression, *ranges, text["z_range"], text["t_range"], text["phi_range"],
+            *labels, text["zlabel"],
+        )
+    return await plot_vectors(core, event, name, expression, options.get("scalar"), *labels, text["zlabel"])
 
 
 async def plot_2d(core, event, kind, expression, x_range, y_range, t_range, title, xlabel, ylabel) -> str:
@@ -133,7 +166,7 @@ async def plot_3d(core, event, kind, expression, x_range, y_range, z_range, t_ra
 async def plot_vectors(core, event, kind, vectors, scalar, title, xlabel, ylabel, zlabel) -> str:
     kind = (kind or "2d").strip().lower()
     common = {"title": title, "xlabel": xlabel, "ylabel": ylabel}
-    vectors = (vectors or "").strip()
+    vectors = (vectors or "").strip().replace("；", ";").replace("，", ",")
     if not vectors:
         return "❌ 缺少向量。"
     if kind == "2d":
@@ -141,7 +174,7 @@ async def plot_vectors(core, event, kind, vectors, scalar, title, xlabel, ylabel
     if kind == "3d":
         return await core.tool_plot_vector_3d(event, vectors=vectors, zlabel=zlabel, **common)
     if kind == "addition":
-        parts = [p.strip() for p in re.split(r"[;；]", vectors) if p.strip()]
+        parts = [p.strip() for p in vectors.split(";") if p.strip()]
         return _need(parts, 2, "1,2;3,1") or await core.tool_plot_vector_addition(
             event, v1=parts[0], v2=parts[1], **common
         )

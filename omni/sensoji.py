@@ -8,12 +8,12 @@ import random
 import re
 import time
 import uuid
-from datetime import date
 from pathlib import Path
 
 from PIL import ImageDraw, ImageFont
 from PIL.Image import new as ImageNew
 
+from .common import today
 from .sensoji_data import sensoji_results
 
 EXPLAIN_PROMPT = (
@@ -69,32 +69,32 @@ class Sensoji:
     # ---- 签文
     def today_result(self, user_id: str) -> str | None:
         record = self._load(self.results_file).get(str(user_id))
-        if isinstance(record, dict) and record.get("date") == str(date.today()):
+        if isinstance(record, dict) and record.get("date") == str(today()):
             res = record.get("result")
             return res if isinstance(res, str) and res else None
         return None
 
     def draw(self, user_id: str, force_new: bool = False) -> str:
         """当天已抽过则返回原结果；force_new 时重新抽（转运）。"""
-        user_id, today = str(user_id), str(date.today())
+        user_id, day = str(user_id), str(today())
         results = self._load(self.results_file)
         record = results.get(user_id)
-        if not isinstance(record, dict) or record.get("date") != today or not isinstance(record.get("result"), str):
+        if not isinstance(record, dict) or record.get("date") != day or not isinstance(record.get("result"), str):
             results.pop(user_id, None)
             record = None
         if record is None or force_new:
-            record = {"date": today, "result": fortune_message(random.choice(sensoji_results))}
+            record = {"date": day, "result": fortune_message(random.choice(sensoji_results))}
             results[user_id] = record
             self._save(self.results_file, results)
         return record["result"]
 
     def change(self, user_id: str, max_times: int) -> tuple[str, str | None, int]:
         """转运。返回 (状态, 签文, 今日已转运次数)；状态为 ok / limit。"""
-        user_id, today = str(user_id), str(date.today())
+        user_id, day = str(user_id), str(today())
         counts = self._load(self.counts_file)
         entry = counts.get(user_id)
-        if not isinstance(entry, dict) or entry.get("date") != today:
-            entry = {"date": today, "count": 0}
+        if not isinstance(entry, dict) or entry.get("date") != day:
+            entry = {"date": day, "count": 0}
         try:
             used = max(0, int(entry.get("count") or 0))
         except (TypeError, ValueError):

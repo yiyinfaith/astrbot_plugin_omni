@@ -372,7 +372,7 @@
         "description": "启用",
         "type": "bool",
         "default": true,
-        "hint": "plot_2d、plot_3d、plot_vectors 函数工具"
+        "hint": "plot_math 函数工具"
       },
       "plot_dpi": {
         "description": "图像分辨率 (DPI)",
@@ -666,7 +666,7 @@
         "description": "启用 LLM 指令工具",
         "type": "bool",
         "default": true,
-        "hint": "允许模型按当前会话权限查询并执行 AstrBot 指令。"
+        "hint": "execute_command 和 query_commands 函数工具，允许模型按当前会话权限查询并执行 AstrBot 指令。"
       },
       "whitelist": {
         "description": "执行指令白名单",
@@ -773,7 +773,7 @@
         "type": "bool",
         "description": "提供群身份查询工具",
         "default": true,
-        "hint": "允许模型按需查询当前群成员身份、群主、管理员和生日信息。"
+        "hint": "query_group_identity 函数工具，允许模型按需查询当前群成员身份、群主、管理员和生日信息。"
       },
       "auto_cleanup_astrbot_cache": {
         "type": "bool",

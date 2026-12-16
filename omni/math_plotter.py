@@ -72,7 +72,7 @@ class MathPlotterCore:
 
     @staticmethod
     def _preprocess_expr(raw: str) -> str:
-        """预处理：^ → **，max/min → Max/Min，|x| → abs(x) 等友好转换。"""
+        """预处理：^ → **，max/min → Max/Min。"""
         s = raw.strip()
         s = re.sub(r"(\d+|[a-zA-Z])\^(\d+)", r"\1**\2", s)
         s = re.sub(r"(\d+|[a-zA-Z])\^\((.+?)\)", r"\1**(\2)", s)
@@ -173,18 +173,21 @@ class MathPlotterCore:
     def _safe_numpy(func, x_vals):
         try:
             y_vals = MathPlotterCore._eval_real_array(func(x_vals), x_vals.shape)
-            mask = np.isfinite(y_vals)
-            return x_vals[mask], y_vals[mask]
+            if not np.any(np.isfinite(y_vals)):
+                return np.array([]), np.array([])
+            # 无定义的点保留为 NaN，曲线会在那里断开，而不是被直线连起来
+            return x_vals, y_vals
         except Exception:
             return np.array([]), np.array([])
 
     @staticmethod
     def _try_parse_range(range_str: str) -> tuple[float, float] | None:
         try:
-            parts = str(range_str).split(",")
+            parts = str(range_str).replace("，", ",").strip("[]() ").split(",")
             if len(parts) != 2:
                 return None
-            lo, hi = float(parts[0].strip()), float(parts[1].strip())
+            # 范围常写成 0,2*pi 这样的算式
+            lo, hi = (float(sympify(MathPlotterCore._preprocess_expr(part)).evalf()) for part in parts)
             if not (math.isfinite(lo) and math.isfinite(hi)) or lo >= hi:
                 return None
             return lo, hi
@@ -585,15 +588,7 @@ class MathPlotterCore:
         try:
             raw = self._preprocess_expr(equation)
             y_sym = symbols("y")
-            locals_dict = {
-                "x": sym_x, "y": y_sym,
-                "sin": __import__("sympy").sin, "cos": __import__("sympy").cos,
-                "tan": __import__("sympy").tan, "exp": __import__("sympy").exp,
-                "log": __import__("sympy").log, "sqrt": __import__("sympy").sqrt,
-                "abs": __import__("sympy").Abs, "pi": __import__("sympy").pi,
-                "E": __import__("sympy").E,
-            }
-            expr = sympify(raw, locals=locals_dict)
+            expr = self._parse_expr(raw, extra_symbols=("y",))
             f = lambdify((sym_x, y_sym), expr, "numpy")
 
             if x_range:
@@ -799,9 +794,7 @@ class MathPlotterCore:
             except Exception:
                 return f"❌ 无法计算表达式「{expression}」的函数值，请检查定义域。"
 
-            mask = np.isfinite(r_vals)
-            theta_vals, r_vals = theta_vals[mask], r_vals[mask]
-            if len(theta_vals) == 0:
+            if not np.any(np.isfinite(r_vals)):
                 return f"❌ 表达式「{expression}」在指定范围内无有效值。"
 
             dpi = self._get_config("plot_dpi", 120)
@@ -869,8 +862,8 @@ class MathPlotterCore:
                 return "❌ 无法计算表达式的函数值，请检查定义域。"
 
             mask = np.isfinite(x_vals) & np.isfinite(y_vals)
-            x_vals, y_vals = x_vals[mask], y_vals[mask]
-            if len(x_vals) == 0:
+            x_vals[~mask], y_vals[~mask] = np.nan, np.nan
+            if not np.any(mask):
                 return "❌ 参数方程在指定范围内无有效值。"
 
             lw = self._get_config("line_width", 2.0)
@@ -915,7 +908,7 @@ class MathPlotterCore:
         xlabel: str = "", ylabel: str = "", zlabel: str = "",
     ) -> MessageEventResult:
         """绘制球坐标参数曲面 r=f(θ,φ)，变量 theta（极角）和 phi（方位角）。
-        自动转换为直角坐标并用 plotly 渲染真 3D。
+        自动转换为直角坐标。
         例如朗伯体辐射分布: cos(theta) 会渲染为一个半球/甜甜圈形发光体。
 
         Args:
@@ -1188,7 +1181,7 @@ class MathPlotterCore:
         xlabel: str = "", ylabel: str = "", zlabel: str = "",
     ) -> MessageEventResult:
         """绘制隐式三维曲面 F(x,y,z)=0，如球面、双曲面、晶体结构等。
-        将方程移项为 0 的形式传入。使用 plotly Isosurface 等值面渲染。
+        将方程移项为 0 的形式传入。
 
         Args:
             equation(string): 移项为 0 的方程。例如球面: "x**2+y**2+z**2-1"，双曲面: "x**2+y**2-z**2-1"
@@ -1204,15 +1197,7 @@ class MathPlotterCore:
             y_sym = symbols("y")
             z_sym = symbols("z")
             raw = self._preprocess_expr(equation)
-            locals_dict = {
-                "x": sym_x, "y": y_sym, "z": z_sym,
-                "sin": __import__("sympy").sin, "cos": __import__("sympy").cos,
-                "tan": __import__("sympy").tan, "exp": __import__("sympy").exp,
-                "log": __import__("sympy").log, "sqrt": __import__("sympy").sqrt,
-                "abs": __import__("sympy").Abs, "pi": __import__("sympy").pi,
-                "E": __import__("sympy").E,
-            }
-            expr = sympify(raw, locals=locals_dict)
+            expr = self._parse_expr(raw, extra_symbols=("y", "z"))
             f = lambdify((sym_x, y_sym, z_sym), expr, "numpy")
 
             if x_range:
@@ -1334,8 +1319,8 @@ class MathPlotterCore:
                 return "❌ 无法计算表达式的函数值，请检查定义域。"
 
             mask = np.isfinite(x_vals) & np.isfinite(y_vals) & np.isfinite(z_vals)
-            x_vals, y_vals, z_vals = x_vals[mask], y_vals[mask], z_vals[mask]
-            if len(x_vals) == 0:
+            x_vals[~mask], y_vals[~mask], z_vals[~mask] = np.nan, np.nan, np.nan
+            if not np.any(mask):
                 return "❌ 参数方程在指定范围内无有效值。"
 
             dpi = self._get_config("plot_dpi", 120)

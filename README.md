@@ -29,7 +29,7 @@
 | 重启 AstrBot | `/重启` | 仅 Bot 管理员可用；重启完成后通知耗时与内存，可在配置页开启 Cron 定时重启 |
 | 系统状态 | `/status` | 渲染 CPU、内存、Swap、磁盘、网速、运行时间与插件数量状态卡片，支持自定义背景图、配色与字体 |
 
-QQ 资料卡片（`/盒`）和上传群相册已移到[社交管理](https://github.com/yiyinfaith/astrbot_plugin_social_manager)插件。
+QQ 资料卡片（`/盒`）、上传群相册和「@ 工具」已移到[社交管理](https://github.com/yiyinfaith/astrbot_plugin_social_manager)插件。
 
 ## 函数工具
 
@@ -49,8 +49,6 @@ QQ 资料卡片（`/盒`）和上传群相册已移到[社交管理](https://git
 | `list_plugin_commands` | 列出插件提供的生效指令 |
 
 开启「Markdown 转图片」后，LLM 会把表格、代码块等复杂格式和普通文字打不出来的数学公式写进 `<md></md>`，发送时自动渲染成图片（公式由 MathJax 排版）。
-
-开启「@ 工具」后，QQ（aiocqhttp）群聊里的 LLM 可以先查成员的 QQ 号（按昵称查询需要[社交管理](https://github.com/yiyinfaith/astrbot_plugin_social_manager)插件的 `get_group_information` 工具；没装时改用本插件的群身份查询工具），再写 `[at:QQ号]` 真实 @ 群友，`[at:all]` 为 @全体（默认只有群主、管理员或 Bot 管理员的消息才能触发）。QQ 私聊不支持 @，所以私聊不注入提示词，模型误写的标签也会在发送前删掉。流式回复无法转换标签。
 
 「上下文与群聊优化」默认开启：在 QQ 群聊里向 LLM 提供群身份查询工具，并在每天零点后的空闲时段自动清理 AstrBot 的临时缓存。
 

@@ -20,7 +20,6 @@ from astrbot.api.provider import ProviderRequest
 
 from .omni import (
     aicu,
-    at_tool,
     fun,
     ipquery,
     markdown2img,
@@ -112,7 +111,6 @@ class OmniPlugin(Star):
         self.tag_waiter = ImageWaiter()
         self.qr_waiter = ImageWaiter()
         self.rewinder = rewind.Rewinder()
-        self.at_tool = at_tool.AtTool(self._cfg("at_tool"))
         self.restart_state = restart.RestartStateStore(self.data_dir / "restart_state.json")
         self.dashboard_client = restart.DashboardClient(context)
         self.restart_scheduler = restart.RestartScheduler(context, self.dashboard_client.restart)
@@ -227,13 +225,12 @@ class OmniPlugin(Star):
                 if not self._on(feature):
                     for name in names:
                         tool_set.remove_tool(name)
-            if not at_tool.supports_at(event):
+            # 群身份只有 QQ 群聊能查
+            if event.get_platform_name() != "aiocqhttp" or not event.get_group_id():
                 for name in GROUP_IDENTITY_TOOL_NAMES:
                     tool_set.remove_tool(name)
         if self._on("markdown2img"):
             req.system_prompt = f"{req.system_prompt or ''}\n\n{markdown2img.INSTRUCTION}"
-        if self._on("at_tool"):
-            await self.at_tool.inject(event, req)
 
     @filter.on_decorating_result()
     async def on_decorating_result(self, event: AstrMessageEvent):
@@ -263,12 +260,6 @@ class OmniPlugin(Star):
                     logger.error(f"[Markdown 转图片] 渲染失败: {exc}")
                     new_chain.append(Comp.Plain(f"--- Markdown 渲染异常 ---\n{content}"))
         result.chain = new_chain
-
-    @filter.on_decorating_result(priority=2)
-    async def on_decorating_at_tags(self, event: AstrMessageEvent):
-        """把回复里的 [at:QQ号] 转成真实的 @；私聊等不能 @ 的场景直接删掉标签。"""
-        if self._on("at_tool"):
-            await self.at_tool.process_result(event)
 
     @filter.on_llm_response(priority=1000)
     async def on_llm_response(self, event: AstrMessageEvent, response):

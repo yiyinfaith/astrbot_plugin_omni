@@ -1,12 +1,11 @@
 """@ 工具：引导 LLM 在 QQ 群聊里用 [at:QQ号] 标签 @ 群友，发送前转成真实的 At。
 
-QQ 私聊发 At 组件会让整条消息发送失败，所以只有 QQ（aiocqhttp）群聊才注入提示词、
-提供成员查询工具；其他场景里模型仍然写出的标签，发送前直接删掉。
+QQ 私聊发 At 组件会让整条消息发送失败，所以只有 QQ（aiocqhttp）群聊才注入提示词；
+其他场景里模型仍然写出的标签，发送前直接删掉。查询群成员的工具由「社交管理」插件提供。
 """
 
 from __future__ import annotations
 
-import json
 import re
 from typing import Any
 
@@ -16,12 +15,10 @@ from astrbot.api.message_components import At, Plain
 
 from .markdown2img import MD_PATTERN
 
-TOOL_NAME = "get_group_members"
-# 一次最多返回的成员数，大群全量返回会撑爆上下文
-MAX_MEMBERS = 200
-# 群主、管理员排在前面，被截断时也能查到
-ROLE_ORDER = {"owner": 0, "admin": 1}
-ROLE_NAMES = {"owner": "群主", "admin": "管理员", "member": "成员"}
+# 能查到群友 QQ 号的工具，按顺序用第一个可用的：前者来自「社交管理」插件，后者是本插件的群身份查询
+LOOKUP_TOOLS = ("get_group_information", "omni_query_group_member_identity")
+# 提示词里可能写着的工具名；用户保存过的提示词里是旧名称
+PROMPT_TOOL = re.compile(r"get_group_members|get_group_information")
 
 TAG_PATTERN = re.compile(r"\[at:(\d+|all)\]")
 TAG_AND_SPACES = re.compile(r"\[at:(?:\d+|all)\][ \t]*")
@@ -193,6 +190,11 @@ def _append_note(req: Any, note: str) -> None:
     req.extra_user_content_parts.append(TextPart(text=note).mark_as_temp())
 
 
+def _lookup_tool(req: Any) -> str:
+    names = {getattr(tool, "name", "") for tool in getattr(getattr(req, "func_tool", None), "tools", None) or []}
+    return next((name for name in LOOKUP_TOOLS if name in names), LOOKUP_TOOLS[0])
+
+
 class AtTool:
     def __init__(self, config: dict):
         self.verify_permission = bool(config.get("permission_verification", True))
@@ -203,8 +205,9 @@ class AtTool:
         if not supports_at(event):
             return
         current = req.system_prompt or ""
-        if self.prompt and self.prompt not in current:
-            current = f"{current}\n\n{self.prompt}" if current else self.prompt
+        prompt = PROMPT_TOOL.sub(_lookup_tool(req), self.prompt)
+        if prompt and prompt not in current:
+            current = f"{current}\n\n{prompt}" if current else prompt
             req.system_prompt = current
         if not self.verify_permission:
             return
@@ -233,46 +236,3 @@ class AtTool:
                     f"sender_id={event.get_sender_id()}, reason={reason}"
                 )
         result.chain = convert_tags(chain, allow_all)
-
-
-async def get_group_members(event: Any, keyword: Any = "") -> str:
-    """查询当前群成员，返回给 LLM 的 JSON。"""
-    if not supports_at(event):
-        return _error("只有 QQ 群聊可以查询群成员。")
-    try:
-        raw_members = await event.bot.api.call_action("get_group_member_list", group_id=event.get_group_id())
-    except Exception as exc:
-        logger.error(f"[@工具] 查询群成员失败: {exc}")
-        return _error("查询群成员失败，请稍后再试。")
-    if not isinstance(raw_members, list) or not raw_members:
-        return _error("无法获取成员列表或机器人权限不足。")
-
-    needle = str(keyword or "").strip().casefold()
-    members = []
-    for member in raw_members:
-        if not isinstance(member, dict):
-            continue
-        user_id = str(member.get("user_id", ""))
-        nickname = str(member.get("nickname", "") or "")
-        card = str(member.get("card", "") or "")
-        if needle and not any(needle in value.casefold() for value in (user_id, nickname, card)):
-            continue
-        members.append((member.get("role"), user_id, nickname, card))
-    members.sort(key=lambda item: ROLE_ORDER.get(item[0], 2))
-
-    output: dict[str, Any] = {
-        "status": "success",
-        "group_id": event.get_group_id(),
-        "count": len(members),
-        "members": [
-            {"user_id": user_id, "nickname": nickname, "group_card": card or "无", "role": ROLE_NAMES.get(role, "成员")}
-            for role, user_id, nickname, card in members[:MAX_MEMBERS]
-        ],
-    }
-    if len(members) > MAX_MEMBERS:
-        output["note"] = f"匹配的成员太多，只返回前 {MAX_MEMBERS} 个，请用 keyword 缩小范围。"
-    return json.dumps(output, ensure_ascii=False, separators=(",", ":"))
-
-
-def _error(message: str) -> str:
-    return json.dumps({"status": "error", "message": message}, ensure_ascii=False)

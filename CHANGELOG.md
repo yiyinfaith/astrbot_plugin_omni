@@ -1,5 +1,10 @@
 # 更新日志
 
+## v1.1.21
+
+- QQ 资料卡片（`/盒`、`get_qq_profile`）、上传群相册和群成员查询工具（`get_group_members`）移到「社交管理」插件，本插件不再提供。原来的设置不会自动带过去，请在社交管理的页面里重新设置。
+- `@ 工具`保留：查 QQ 号改用社交管理的 `get_group_information`，没装时用本插件的群身份查询工具；已保存的提示词里的旧工具名会自动替换，不用手动修改。
+
 ## v1.1.20
 
 - 对话回退（`/回退`）与恢复（`/取消回退`）重构为使用 AstrBot 合规对话管理接口（`new_conversation`、`add_message_pair`、`append_message`、`switch_conversation`、`delete_conversation`），彻底移除对底层 `update_conversation(..., history=...)` 的调用。

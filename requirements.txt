@@ -11,7 +11,4 @@ lxml
 matplotlib>=3.8.0
 numpy>=1.24.0
 sympy>=1.11.0
-emoji
-pilmoji
 psutil
-zhdate

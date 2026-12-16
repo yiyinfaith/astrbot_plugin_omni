@@ -21,13 +21,11 @@ from astrbot.api.provider import ProviderRequest
 from .omni import (
     aicu,
     at_tool,
-    box,
     fun,
     ipquery,
     markdown2img,
     plot_tools,
     qrcode_tool,
-    qun_album,
     restart,
     rewind,
     runes,
@@ -66,8 +64,6 @@ FEATURE_TOOLS = {
     "math_plotter": ("plot_2d", "plot_3d", "plot_vectors"),
     "sensoji": ("explain_fortune",),
     "weather": ("get_weather",),
-    "at_tool": (at_tool.TOOL_NAME,),
-    "box": (box.TOOL_NAME,),
     "llm_tools": (
         "execute_command",
         "list_executable_commands",
@@ -85,8 +81,6 @@ HANDLER_FEATURES = {
     "gengtu_answer": "gengtu", "random_image": "safebooru", "tag": "tagger", "qrcode": "qrcode",
     "weather_cmd": "weather", "translate_cmd": "translation", "ip_query": "ipquery", "whois_query": "ipquery",
     "aicu_uid": "aicu", "like_me": "zanwo", "subscribe_like": "zanwo",
-    "box_cmd": "box", "box_group_notice": "box",
-    "upload_qun_album": "qun_album",
     "rewind_cmd": "rewind", "cancel_rewind": "rewind",
     "restart_system": "restart",
     "status_cmd": "status",
@@ -119,8 +113,6 @@ class OmniPlugin(Star):
         self.qr_waiter = ImageWaiter()
         self.rewinder = rewind.Rewinder()
         self.at_tool = at_tool.AtTool(self._cfg("at_tool"))
-        self.box = box.BoxService(self.data_dir, PLUGIN_DIR / "fonts")
-        self.qun_album = qun_album.QunAlbumService(self.data_dir, PLUGIN_DIR / "fonts")
         self.restart_state = restart.RestartStateStore(self.data_dir / "restart_state.json")
         self.dashboard_client = restart.DashboardClient(context)
         self.restart_scheduler = restart.RestartScheduler(context, self.dashboard_client.restart)
@@ -144,8 +136,6 @@ class OmniPlugin(Star):
             restart_cfg = self._cfg("restart")
             if restart_cfg.get("timed_restart", False):
                 await self.restart_scheduler.start(str(restart_cfg.get("restart_cron") or restart.DEFAULT_CRON))
-        if self._on("qun_album"):
-            self._spawn(self.qun_album.ensure_fonts())
 
     def _apply_feature_switches(self) -> None:
         """只改内存里的指令启用状态，不写数据库；修改配置后插件重载时重新生效。"""
@@ -238,10 +228,8 @@ class OmniPlugin(Star):
                     for name in names:
                         tool_set.remove_tool(name)
             if not at_tool.supports_at(event):
-                for name in (at_tool.TOOL_NAME, *GROUP_IDENTITY_TOOL_NAMES):
+                for name in GROUP_IDENTITY_TOOL_NAMES:
                     tool_set.remove_tool(name)
-            if not box.supports_box(event):
-                tool_set.remove_tool(box.TOOL_NAME)
         if self._on("markdown2img"):
             req.system_prompt = f"{req.system_prompt or ''}\n\n{markdown2img.INSTRUCTION}"
         if self._on("at_tool"):
@@ -572,19 +560,6 @@ class OmniPlugin(Star):
         if not self._on("llm_tools"):
             return json.dumps({"success": False, "message": "指令查询工具已关闭"}, ensure_ascii=False)
         return await self._command_query.list_plugin_commands(event, **kwargs)
-
-    # ------------------------------------------------------------ @ 工具
-
-    @filter.llm_tool(name=at_tool.TOOL_NAME)
-    async def get_group_members(self, event: AstrMessageEvent, keyword: str = "") -> str:
-        """查询当前 QQ 群的成员（昵称、群名片、QQ 号、身份）。需要 @ 某人时先用它确认 QQ 号。
-
-        Args:
-            keyword(string): 搜索关键词，匹配昵称、群名片或 QQ 号；留空返回全部成员。
-        """
-        if not self._on("at_tool"):
-            return "@ 工具已关闭"
-        return await at_tool.get_group_members(event, keyword)
 
     # ------------------------------------------------------------ 今日人品
 
@@ -1263,179 +1238,6 @@ class OmniPlugin(Star):
         cfg["subscribed_users"] = users + [sender]
         self.config.save_config()
         yield event.plain_result("订阅成功！我将每天自动为你点赞。再发一次 /订阅点赞 可以取消")
-
-    # ------------------------------------------------------------ QQ 资料卡片（仅 aiocqhttp）
-
-    def _box_options(self) -> tuple[list[str], bool, int]:
-        cfg = self._cfg("box")
-        options = cfg.get("display_options")
-        if not isinstance(options, list):
-            options = list(box.DEFAULT_DISPLAY_OPTIONS)
-        desensitize = bool(cfg.get("desensitize", True))
-        raw_recall = cfg.get("recall_time", 10)
-        try:
-            recall_time = max(0, int(10 if raw_recall is None or raw_recall == "" else raw_recall))
-        except (TypeError, ValueError):
-            recall_time = 10
-        return options, desensitize, recall_time
-
-    async def _send_box_result(self, event: AstrMessageEvent, result: box.BoxResult) -> None:
-        if result.is_fail():
-            return
-        image = await self.box.render_box_image(result)
-        _, _, recall_time = self._box_options()
-        await box.send_card(event, image, recall_time, self._spawn)
-
-    @filter.platform_adapter_type(filter.PlatformAdapterType.AIOCQHTTP)
-    @filter.command("盒", alias={"开盒"})
-    async def box_cmd(self, event: AstrMessageEvent):
-        """盒 [@某人/QQ号]：查询 QQ 用户公开主页资料并生成卡片"""
-        if not self._on("box"):
-            return
-        cfg = self._cfg("box")
-        has_explicit, raw_targets = box.extract_targets(event)
-        targets = box.filter_targets(
-            event,
-            has_explicit,
-            raw_targets,
-            only_admin=bool(cfg.get("only_admin", False)),
-            protected_ids=box.protected_set(cfg, self.context, event.unified_msg_origin),
-        )
-        denied = [tid for tid in raw_targets if tid not in targets]
-        if denied:
-            if bool(cfg.get("only_admin", False)) and not event.is_admin():
-                reason = "仅 Bot 管理员可以查询他人资料"
-            else:
-                reason = f"{'、'.join(denied)} 受信息保护，无法查询"
-            await event.send(event.plain_result(reason))
-        elif not targets and has_explicit:
-            self_id = str(event.get_self_id() or "")
-            rest_tokens = [tok.lstrip("@") for tok in command_rest(event).split()]
-            if self_id and self_id in rest_tokens:
-                await event.send(event.plain_result("不能查询 Bot 自身的资料"))
-            else:
-                await event.send(event.plain_result("没有识别到 QQ 号，用法：/盒 [@某人/QQ号]"))
-        if not targets:
-            event.stop_event()
-            return
-
-        display_options, desensitize, _ = self._box_options()
-        group_id = str(event.get_group_id() or "")
-        for tid in targets:
-            result = await self.box.get_box_info(
-                event.bot,
-                target_id=tid,
-                group_id=group_id,
-                display_options=display_options,
-                desensitize=desensitize,
-            )
-            if result.is_fail():
-                await event.send(event.plain_result(f"查询 {tid} 失败：{result.error}"))
-            else:
-                await self._send_box_result(event, result)
-        event.stop_event()
-
-    @filter.llm_tool(name=box.TOOL_NAME)
-    async def get_qq_profile(self, event: AstrMessageEvent, user_id: str = "", send_image: bool = True) -> str:
-        """查询 QQ 用户的公开主页资料卡片（昵称、群名片、等级、生日、加群时间等），仅 QQ 平台可用。
-
-        Args:
-            user_id(string): 目标 QQ 号（纯数字）；留空则查询当前发送者。
-            send_image(boolean): 是否直接把生成的资料卡片图片发送到会话里，默认 true。
-        """
-        if not self._on("box"):
-            return "QQ 资料卡片功能已关闭"
-        if not box.supports_box(event):
-            return "仅 QQ（aiocqhttp）平台支持查询 QQ 资料"
-
-        sender_id = str(event.get_sender_id() or "")
-        target_id = str(user_id or "").strip() or sender_id
-        if not target_id.isdigit():
-            return "查询失败：user_id 必须是纯数字 QQ 号"
-        if target_id == str(event.get_self_id() or ""):
-            return "查询失败：不能查询 Bot 自身"
-
-        cfg = self._cfg("box")
-        if bool(cfg.get("only_admin", False)) and not event.is_admin() and target_id != sender_id:
-            return "查询失败：当前配置仅 Bot 管理员可查询他人资料"
-        protected = box.protected_set(cfg, self.context, event.unified_msg_origin)
-        if target_id in protected and target_id != sender_id:
-            return "查询失败：该用户受信息保护"
-
-        display_options, desensitize, _ = self._box_options()
-        try:
-            result = await self.box.get_box_info(
-                event.bot,
-                target_id=target_id,
-                group_id=str(event.get_group_id() or ""),
-                display_options=display_options,
-                desensitize=desensitize,
-            )
-            if result.is_fail():
-                return f"查询失败：{result.error}"
-            should_send = (
-                send_image
-                if isinstance(send_image, bool)
-                else str(send_image).strip().lower() not in {"false", "0", "no", ""}
-            )
-            if should_send:
-                await self._send_box_result(event, result)
-                return "资料卡片图片已发送。"
-            return result.to_plain()
-        except Exception as exc:
-            logger.error(f"[QQ资料卡片] 工具调用失败: {exc}")
-            return f"查询失败：{exc}"
-
-    @filter.platform_adapter_type(filter.PlatformAdapterType.AIOCQHTTP)
-    async def box_group_notice(self, event: AstrMessageEvent):
-        """新群友入群或成员主动退群时自动展示 QQ 资料卡片"""
-        if not self._on("box"):
-            return
-        raw = getattr(getattr(event, "message_obj", None), "raw_message", None)
-        if not (isinstance(raw, dict) and raw.get("post_type") == "notice"):
-            return
-        if raw.get("user_id") == raw.get("self_id"):
-            return
-
-        cfg = self._cfg("box")
-        autobox = cfg.get("autobox") if isinstance(cfg.get("autobox"), dict) else {}
-        is_enter = raw.get("notice_type") == "group_increase"
-        is_exit = raw.get("notice_type") == "group_decrease" and raw.get("sub_type") == "leave"
-        if not ((is_enter and autobox.get("enter", False)) or (is_exit and autobox.get("exit", False))):
-            return
-
-        group_id = str(raw.get("group_id") or "")
-        user_id = str(raw.get("user_id") or "")
-        white_groups = {str(g) for g in (autobox.get("white_groups") or []) if str(g)}
-        if white_groups and group_id not in white_groups:
-            return
-        if not user_id.isdigit() or user_id == str(event.get_self_id() or ""):
-            return
-        if user_id in box.protected_set(cfg, self.context, event.unified_msg_origin):
-            return
-
-        display_options, desensitize, _ = self._box_options()
-        result = await self.box.get_box_info(
-            event.bot,
-            target_id=user_id,
-            group_id=group_id,
-            display_options=display_options,
-            desensitize=desensitize,
-        )
-        # 不终止事件：欢迎、群管等插件还要处理同一条进退群通知
-        await self._send_box_result(event, result)
-
-    # ------------------------------------------------------------ 上传群相册（仅 aiocqhttp）
-
-    @filter.platform_adapter_type(filter.PlatformAdapterType.AIOCQHTTP)
-    @filter.event_message_type(filter.EventMessageType.GROUP_MESSAGE)
-    @filter.command("上传群相册")
-    async def upload_qun_album(self, event: AstrMessageEvent):
-        """上传群相册 [相册名] [拼接条数]：引用图片或文字上传到群相册"""
-        if not self._on("qun_album"):
-            return
-        text = await self.qun_album.upload(event, command_rest(event), self._cfg("qun_album"), self.temp)
-        yield event.plain_result(text)
 
     # ------------------------------------------------------------ 重启 AstrBot
 

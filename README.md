@@ -25,11 +25,11 @@
 | IP / 域名 | `/查IP <IP或域名>`、`/查域名 <域名>` | 归属地与运营商、Whois 注册信息 |
 | B 站查询 | `/B站查询 <UID>` | 基于 AICU 生成用户评论画像图 |
 | 点赞 | `赞我`、`赞@某人`、`/订阅点赞` | 仅 QQ（aiocqhttp）；订阅后每天首次有人点赞时自动给你点赞，再发一次 `/订阅点赞` 取消 |
-| QQ 资料卡片 | `/盒 [@某人/QQ号]`（别名 `/开盒`） | 仅 QQ（aiocqhttp）；不填目标查自己，支持新群友入群/主动退群自动展示与定时撤回 |
-| 上传群相册 | `/上传群相册 [相册名] [拼接条数]` | 仅 QQ（aiocqhttp）群聊；引用图片或文字（支持拼接多条历史消息生成聊天截图）上传到指定或默认群相册 |
 | 对话回退 | `/回退 [轮数]`、`/取消回退` | 不满意回复时删掉最近几轮对话（默认 1 轮，最多 10 轮）重新提问；下一次对话前可恢复 |
 | 重启 AstrBot | `/重启` | 仅 Bot 管理员可用；重启完成后通知耗时与内存，可在配置页开启 Cron 定时重启 |
 | 系统状态 | `/status` | 渲染 CPU、内存、Swap、磁盘、网速、运行时间与插件数量状态卡片，支持自定义背景图、配色与字体 |
+
+QQ 资料卡片（`/盒`）和上传群相册已移到[社交管理](https://github.com/yiyinfaith/astrbot_plugin_social_manager)插件。
 
 ## 函数工具
 
@@ -47,12 +47,10 @@
 | `get_command_detail` | 查询一条指令的详细用法 |
 | `get_plugin_status` | 查询当前 Bot 与配置下的插件状态 |
 | `list_plugin_commands` | 列出插件提供的生效指令 |
-| `get_group_members` | 查询当前 QQ 群成员，配合 @ 工具使用，仅 QQ 群聊提供 |
-| `get_qq_profile` | 查询 QQ 用户公开主页资料，可选直接发送资料卡片，仅 QQ 平台提供 |
 
 开启「Markdown 转图片」后，LLM 会把表格、代码块等复杂格式和普通文字打不出来的数学公式写进 `<md></md>`，发送时自动渲染成图片（公式由 MathJax 排版）。
 
-开启「@ 工具」后，QQ（aiocqhttp）群聊里的 LLM 可以先查成员的 QQ 号，再写 `[at:QQ号]` 真实 @ 群友，`[at:all]` 为 @全体（默认只有群主、管理员或 Bot 管理员的消息才能触发）。QQ 私聊不支持 @，所以私聊不注入提示词，模型误写的标签也会在发送前删掉。流式回复无法转换标签。
+开启「@ 工具」后，QQ（aiocqhttp）群聊里的 LLM 可以先查成员的 QQ 号（按昵称查询需要[社交管理](https://github.com/yiyinfaith/astrbot_plugin_social_manager)插件的 `get_group_information` 工具；没装时改用本插件的群身份查询工具），再写 `[at:QQ号]` 真实 @ 群友，`[at:all]` 为 @全体（默认只有群主、管理员或 Bot 管理员的消息才能触发）。QQ 私聊不支持 @，所以私聊不注入提示词，模型误写的标签也会在发送前删掉。流式回复无法转换标签。
 
 「上下文与群聊优化」默认开启：在 QQ 群聊里向 LLM 提供群身份查询工具，并在每天零点后的空闲时段自动清理 AstrBot 的临时缓存。
 
@@ -117,9 +115,7 @@
 [command_query](https://github.com/TenmaGabriel0721/astrbot_plugin_command_query)、
 [AstrNa](https://github.com/Sisyphbaous-DT-Project/astrbot_plugin_AstrNa)、
 [AtTool](https://github.com/nuomicici/astrbot_plugin_AtTool)、
-[box](https://github.com/Zhalstar/astrbot_plugin_box)、
 [restart](https://github.com/Zhalstar/astrbot_plugin_restart)、
-[qun_album](https://github.com/Zhalstar/astrbot_plugin_qun_album)、
 [status-pro](https://github.com/tinkerbellqwq/astrbot_plugin_status-pro)
 
 遵守本仓库许可证及各上游服务的使用要求。

@@ -497,6 +497,18 @@
       }
     }
   },
+  "compact": {
+    "description": "上下文压缩",
+    "type": "object",
+    "items": {
+      "enable": {
+        "description": "启用",
+        "type": "bool",
+        "default": true,
+        "hint": "`/压缩`（或 `/compact`）把当前对话较早的内容总结成摘要，并回复压缩前后的 Token。压缩模型、提示词和保留比例沿用 AstrBot 的上下文压缩设置"
+      }
+    }
+  },
   "restart": {
     "description": "重启 AstrBot",
     "type": "object",

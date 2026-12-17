@@ -19,6 +19,7 @@ from astrbot.api.provider import ProviderRequest
 
 from .omni import (
     aicu,
+    compact,
     fun,
     ipquery,
     markdown2img,
@@ -77,6 +78,7 @@ HANDLER_FEATURES = {
     "weather_cmd": "weather", "translate_cmd": "translation", "ip_query": "ipquery", "whois_query": "ipquery",
     "aicu_uid": "aicu", "like_me": "zanwo", "subscribe_like": "zanwo",
     "rewind_cmd": "rewind", "cancel_rewind": "rewind",
+    "compact_cmd": "compact",
     "restart_system": "restart",
     "status_cmd": "status",
 }
@@ -473,6 +475,24 @@ class OmniPlugin(Star):
         yield event.plain_result(
             await self.rewinder.restore(self._conversations(), event.unified_msg_origin)
         )
+
+    # ------------------------------------------------------------ 上下文压缩
+
+    @filter.command("压缩", alias={"compact"})
+    async def compact_cmd(self, event: AstrMessageEvent):
+        """压缩当前对话的上下文：把较早的内容总结成摘要"""
+        if not self._on("compact"):
+            return
+        umo = event.unified_msg_origin
+        try:
+            done, text = await compact.compact(self.context, self._conversations(), umo)
+            if done:
+                # 历史已经改写，之前回退的内容不能再恢复
+                await self.rewinder.drop_and_cleanup(self._conversations(), umo)
+        except Exception as exc:
+            logger.error(f"[上下文压缩] 压缩失败: {exc}", exc_info=True)
+            text = "压缩失败，请稍后再试 ❌"
+        yield event.plain_result(text)
 
     # ------------------------------------------------------------ LLM 指令执行与查询
 

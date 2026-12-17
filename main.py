@@ -78,7 +78,7 @@ HANDLER_FEATURES = {
     "weather_cmd": "weather", "translate_cmd": "translation", "ip_query": "ipquery", "whois_query": "ipquery",
     "aicu_uid": "aicu", "like_me": "zanwo", "subscribe_like": "zanwo",
     "rewind_cmd": "rewind", "cancel_rewind": "rewind",
-    "compact_cmd": "compact",
+    "context_cmd": "compact", "compact_cmd": "compact",
     "restart_system": "restart",
     "status_cmd": "status",
 }
@@ -479,7 +479,19 @@ class OmniPlugin(Star):
             await self.rewinder.restore(self._conversations(), event.unified_msg_origin)
         )
 
-    # ------------------------------------------------------------ 上下文压缩
+    # ------------------------------------------------------------ 上下文查看与压缩
+
+    @filter.command("上下文", alias={"context"})
+    async def context_cmd(self, event: AstrMessageEvent):
+        """查看当前上下文有多长，包含人格、工具说明和历史"""
+        if not self._on("compact"):
+            return
+        try:
+            text = await compact.describe(self.context, self._conversations(), event.unified_msg_origin)
+        except Exception as exc:
+            logger.error(f"[上下文] 查看失败: {exc}", exc_info=True)
+            text = "查看上下文失败，请稍后再试 ❌"
+        yield event.plain_result(text)
 
     @filter.command("压缩", alias={"compact"})
     async def compact_cmd(self, event: AstrMessageEvent):

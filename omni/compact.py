@@ -1,15 +1,58 @@
-"""手动压缩上下文：用 AstrBot 自带的摘要压缩器处理当前对话，并原地写回。"""
+"""手动压缩上下文：用 AstrBot 自带的摘要压缩器处理当前对话，并原地写回。
+
+报告里的上下文 Token 指模型接口实际收到的输入，包含人格、工具说明和历史：
+压缩前取这个对话最近一次请求的实际用量；压缩后带上同样的人格和工具发一次极短的请求来实测。
+"""
 
 from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from typing import Any
+
+from astrbot.api import logger
 
 from .rewind import CONFLICT_MESSAGE, _is_conflict_error, load_history
 
 # 正在回复时先等这一轮结束再压缩，超过这个时间就请用户稍后再试
 LOCK_WAIT_SECONDS = 15
+MEASURE_TIMEOUT_SECONDS = 60
+MEASURE_PROMPT = "只回复数字 1"
+MAX_PROMPTS = 200
+
+
+class PromptCache:
+    """记住各对话最近一轮用的人格和工具，压缩后实测上下文时原样带上。只放内存，重启后重新积累。"""
+
+    def __init__(self) -> None:
+        self._items: dict[str, tuple[Any, Any]] = {}
+
+    def remember(self, run_context: Any) -> None:
+        session = getattr(getattr(run_context, "context", None), "agent_session", None)
+        cid = getattr(session, "session_id", None)
+        if not cid:
+            return
+        messages = getattr(run_context, "messages", None) or []
+        system = messages[0] if messages and messages[0].role == "system" else None
+        self._items.pop(cid, None)
+        self._items[cid] = (system, getattr(run_context, "tools", None))
+        if len(self._items) > MAX_PROMPTS:
+            del self._items[next(iter(self._items))]
+
+    def get(self, cid: str) -> tuple[Any, Any] | None:
+        return self._items.get(cid)
+
+
+@dataclass
+class _Compacted:
+    cid: str
+    messages: list
+    old_count: int
+    old_usage: int
+    estimate: tuple[int, int]
+    request: dict
+    agent_config: dict
 
 
 @asynccontextmanager
@@ -40,9 +83,10 @@ async def _pick_provider(context: Any, umo: str, provider_id: str) -> Any:
 
 def build_report(cid: str, tokens: tuple[int, int], messages: tuple[int, int], request: dict) -> str:
     before, after = tokens
+    change = f"（减少 {(before - after) / before:.1%}）" if after < before else ""
     lines = [
         f"✅ 上下文压缩成功（ID: {cid[:8]}...）",
-        f"上下文 Token（估算）: {before:,} → {after:,}（减少 {(before - after) / before:.1%}）",
+        f"上下文 Token变化: {before:,} → {after:,}{change}",
         f"消息数: {messages[0]:,} → {messages[1]:,}",
         f"压缩模型: {request.get('model') or request.get('provider_id') or '未知'}",
     ]
@@ -57,20 +101,100 @@ def build_report(cid: str, tokens: tuple[int, int], messages: tuple[int, int], r
     return "\n".join(lines)
 
 
-async def compact(context: Any, conv_mgr: Any, umo: str) -> tuple[bool, str]:
+async def _last_request(context: Any, cid: str) -> Any:
+    """这个对话最近一次有用量记录的模型请求。"""
+    from sqlmodel import col, select
+
+    from astrbot.core.db.po import ChatRequestStat
+
+    async with context.get_db().get_db() as session:
+        return await session.scalar(
+            select(ChatRequestStat)
+            .where(ChatRequestStat.conversation_id == cid, col(ChatRequestStat.token_input_other).is_not(None))
+            .order_by(col(ChatRequestStat.id).desc())
+            .limit(1)
+        )
+
+
+async def _measure(context: Any, umo: str, done: _Compacted, prompt: tuple[Any, Any], last: Any) -> int | None:
+    """用压缩后的上下文发一次极短的请求，返回模型接口报告的输入 Token。"""
+    from astrbot.core.provider.modalities import sanitize_contexts_by_modalities
+
+    provider = await _pick_provider(context, umo, last.provider_id if last else "")
+    if provider is None:
+        return None
+    system, tools = prompt
+    if tools is not None and (done.agent_config.get("misc") or {}).get("tool_schema_mode") == "skills_like":
+        tools = tools.get_light_tool_set()
+    contexts, _ = sanitize_contexts_by_modalities(
+        [*([system] if system else []), *done.messages], provider.provider_config.get("modalities")
+    )
+    same_provider = last is not None and provider.provider_config.get("id") == last.provider_id
+    response = await asyncio.wait_for(
+        provider.text_chat(
+            prompt=MEASURE_PROMPT,
+            contexts=contexts,
+            func_tool=tools,
+            model=last.provider_model if same_provider else None,
+            request_max_retries=1,
+        ),
+        MEASURE_TIMEOUT_SECONDS,
+    )
+    return (response.usage.input or None) if response.usage else None
+
+
+async def _context_tokens(context: Any, umo: str, done: _Compacted, prompts: PromptCache) -> tuple[int, int]:
+    """压缩前后模型接口收到的上下文 Token。某一侧拿不到实际值时，用历史的估算差值从另一侧推出。"""
+    before = after = last = None
+    try:
+        last = await _last_request(context, done.cid)
+        # 上次请求之后又压缩过时，那次请求的用量已经过时，对话里记下的值会更小，以它为准
+        if last is not None and done.old_usage:
+            before = min((last.token_input_other or 0) + (last.token_input_cached or 0), done.old_usage)
+    except Exception as exc:
+        logger.warning(f"[上下文压缩] 读取请求用量失败: {exc}")
+    prompt = prompts.get(done.cid)
+    if prompt is not None:
+        try:
+            after = await _measure(context, umo, done, prompt, last)
+        except Exception as exc:
+            logger.warning(f"[上下文压缩] 实测压缩后的上下文失败: {type(exc).__name__}: {exc}")
+    old, new = done.estimate
+    if before and after:
+        return before, after
+    if after:
+        return after + old - new, after
+    if before:
+        return before, max(before - old + new, new)
+    return old, new
+
+
+async def compact(context: Any, conv_mgr: Any, umo: str, prompts: PromptCache) -> tuple[bool, str]:
     """压缩当前对话，返回（是否已写回，给用户的回复）。没有写回时对话保持原样。"""
     try:
         async with _session_lock(umo):
-            return await _compact_locked(context, conv_mgr, umo)
+            done = await _compact_locked(context, conv_mgr, umo)
     except TimeoutError:
         return False, CONFLICT_MESSAGE
     except Exception as exc:
         if _is_conflict_error(exc):
             return False, CONFLICT_MESSAGE
         raise
+    if isinstance(done, str):
+        return False, done
+    # 对话已经写回，实测不再占用会话锁，不耽误用户继续聊天
+    tokens = await _context_tokens(context, umo, done, prompts)
+    try:
+        latest = await conv_mgr.get_conversation(umo, done.cid)
+        if latest is not None and not latest.token_usage:
+            await conv_mgr.update_conversation(umo, done.cid, token_usage=tokens[1])
+    except Exception as exc:
+        logger.warning(f"[上下文压缩] 保存上下文用量失败: {exc}")
+    return True, build_report(done.cid, tokens, (done.old_count, len(done.messages)), done.request)
 
 
-async def _compact_locked(context: Any, conv_mgr: Any, umo: str) -> tuple[bool, str]:
+async def _compact_locked(context: Any, conv_mgr: Any, umo: str) -> _Compacted | str:
+    """压缩并写回；没有写回时返回原因。"""
     from astrbot.core.agent.context.compressor import LLMSummaryCompressor
     from astrbot.core.agent.context.token_counter import EstimateTokenCounter
     from astrbot.core.agent.message import dump_messages, load_messages
@@ -78,24 +202,24 @@ async def _compact_locked(context: Any, conv_mgr: Any, umo: str) -> tuple[bool, 
 
     agent = context.get_config(umo=umo).get("agent") or {}
     if agent.get("runtime", "astrbot") != "astrbot":
-        return False, "当前使用第三方 Agent，对话不由 AstrBot 保存，无法压缩 ❌"
+        return "当前使用第三方 Agent，对话不由 AstrBot 保存，无法压缩 ❌"
     cid = await conv_mgr.get_curr_conversation_id(umo)
     conversation = await conv_mgr.get_conversation(umo, cid) if cid else None
     if not conversation:
-        return False, "当前没有对话 ❌"
+        return "当前没有对话 ❌"
     try:
         messages = load_messages(load_history(conversation.history))
     except (ValueError, TypeError):
-        return False, "对话历史格式异常，无法压缩 ❌"
+        return "对话历史格式异常，无法压缩 ❌"
     counter = EstimateTokenCounter()
     before = counter.count_tokens(messages)
     if not before:
-        return False, "当前对话没有内容，无需压缩"
+        return "当前对话没有内容，无需压缩"
 
     settings = resolve_context_compression_config((agent.get("config") or {}).get("compression") or {})
     provider = await _pick_provider(context, umo, settings["llm_compress_provider_id"])
     if provider is None:
-        return False, "未配置对话模型，无法压缩 ❌"
+        return "未配置对话模型，无法压缩 ❌"
 
     request: dict = {}
 
@@ -112,18 +236,26 @@ async def _compact_locked(context: Any, conv_mgr: Any, umo: str) -> tuple[bool, 
 
     if compressed == messages:
         if request:
-            return False, "压缩失败：模型没有返回摘要，对话没有改动 ❌"
-        return False, "当前对话没有可压缩的内容"
+            return "压缩失败：模型没有返回摘要，对话没有改动 ❌"
+        return "当前对话没有可压缩的内容"
     after = counter.count_tokens(compressed)
     if after >= before:
-        return False, f"当前对话只有约 {before:,} Token，已经很短，无需压缩"
+        return f"当前对话只有约 {before:,} Token，已经很短，无需压缩"
 
     # /reset、/new 和其他插件的写入不经过会话锁，写回前确认对话没有变化
     latest = await conv_mgr.get_conversation(umo, cid)
     if latest is None or latest.history != conversation.history or await conv_mgr.get_curr_conversation_id(umo) != cid:
-        return False, "压缩期间对话发生了变化，这次压缩没有生效，请重试 ❌"
-    # token_usage 清零，否则下一轮会按压缩前的用量再触发一次自动压缩
+        return "压缩期间对话发生了变化，这次压缩没有生效，请重试 ❌"
+    # token_usage 先清零，否则下一轮会按压缩前的用量再触发一次自动压缩
     await conv_mgr.update_conversation(
         umo, cid, history=dump_messages(compressed, include_temporary=True), token_usage=0
     )
-    return True, build_report(cid, (before, after), (len(messages), len(compressed)), request)
+    return _Compacted(
+        cid=cid,
+        messages=compressed,
+        old_count=len(messages),
+        old_usage=conversation.token_usage or 0,
+        estimate=(before, after),
+        request=request,
+        agent_config=agent.get("config") or {},
+    )

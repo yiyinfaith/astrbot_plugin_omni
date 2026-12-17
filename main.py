@@ -109,6 +109,7 @@ class OmniPlugin(Star):
         self.tag_waiter = ImageWaiter()
         self.qr_waiter = ImageWaiter()
         self.rewinder = rewind.Rewinder()
+        self.prompts = compact.PromptCache()
         self.restart_state = restart.RestartStateStore(self.data_dir / "restart_state.json")
         self.dashboard_client = restart.DashboardClient(context)
         self.restart_scheduler = restart.RestartScheduler(context, self.dashboard_client.restart)
@@ -271,6 +272,8 @@ class OmniPlugin(Star):
 
     @filter.on_agent_done(priority=1000)
     async def on_agent_done(self, event: AstrMessageEvent, run_context, response):
+        if self._on("compact"):
+            self.prompts.remember(run_context)
         if self._cfg("context_optimization").get("auto_cleanup_astrbot_cache", True):
             self._cache_cleanup.end_activity()
 
@@ -485,7 +488,7 @@ class OmniPlugin(Star):
             return
         umo = event.unified_msg_origin
         try:
-            done, text = await compact.compact(self.context, self._conversations(), umo)
+            done, text = await compact.compact(self.context, self._conversations(), umo, self.prompts)
             if done:
                 # 历史已经改写，之前回退的内容不能再恢复
                 await self.rewinder.drop_and_cleanup(self._conversations(), umo)

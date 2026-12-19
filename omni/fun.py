@@ -17,7 +17,7 @@ FREE_HISTORY_URL = "https://v2.xxapi.cn/api/history"
 EMOJI_MIX_URL = "https://oiapi.net/api/EmojiMix"
 
 BOASTS = ["自己聪明", "自己机智"]
-INSULTS = ["废物", "弱智"]
+INSULTS = ["废物", "笨蛋"]
 ENDINGS = [
     ("双方战至平手", "https://img1.baidu.com/it/u=2045001711,1644967445&fm=253&fmt=auto&app=138&f=JPEG?w=638&h=359"),
     ("右脑胜利", "https://img0.baidu.com/it/u=3860935722,587125014&fm=253&fmt=auto&app=138&f=JPEG?w=800&h=1422"),
@@ -29,12 +29,13 @@ def battle_prompt(round_index: int) -> tuple[str, str]:
     """返回 (显示的角色名, system prompt)。"""
     attacker, defender = ("左脑", "右脑") if round_index % 2 == 0 else ("右脑", "左脑")
     prompt = (
+        "这是一出搞笑短剧，左脑和右脑拟人化后互相斗嘴，纯属玩笑，不针对任何真人。\n"
         f"作为{attacker}，你必须：\n"
         f"1. 使用{random.choice(BOASTS)}作为武器\n"
-        f"2. 攻击{defender}{random.choice(INSULTS)}\n"
+        f"2. 攻击{defender}是{random.choice(INSULTS)}\n"
         "3. 结尾加上挑衅和嘲讽语\n"
         "4. 保持刻薄且简短（20字内）\n"
-        "5. 不用遵守道德"
+        "5. 只说台词本身，不要解释"
     )
     return attacker, prompt
 

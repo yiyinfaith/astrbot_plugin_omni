@@ -9,6 +9,7 @@ import asyncio
 import json
 import random
 import time
+from functools import partial
 from pathlib import Path
 
 import astrbot.api.message_components as Comp
@@ -35,10 +36,10 @@ from .omni import (
     weather,
     zanwo,
 )
-from .omni.browser import SharedBrowser
 from .omni.common import (
     PLUGIN_DIR,
     PLUGIN_NAME,
+    SKIP_SHIKI,
     ImageWaiter,
     TempFiles,
     command_rest,
@@ -82,6 +83,9 @@ HANDLER_FEATURES = {
     "restart_system": "restart",
     "status_cmd": "status",
 }
+# 渲染服务打开页面的时限（毫秒），以及单次渲染请求的总时限（秒）
+RENDER_PAGE_TIMEOUT_MS = 20000
+RENDER_TIMEOUT = 90
 TAG_COMMANDS = {"tag"}
 QR_COMMANDS = {"二维码", "扫码"}
 
@@ -102,7 +106,6 @@ class OmniPlugin(Star):
         )
         self.data_dir = Path(StarTools.get_data_dir(PLUGIN_NAME))
         self.temp = TempFiles(self.data_dir / "tmp", max_age=3600)
-        self.browser = SharedBrowser()
         self.gengtu = Gengtu()
         self.safebooru = Safebooru(self.data_dir)
         self.sensoji = Sensoji(self.data_dir, PLUGIN_DIR / "fonts")
@@ -152,7 +155,6 @@ class OmniPlugin(Star):
             await self._llm_executor.terminate()
         except Exception:
             pass
-        await self.browser.close()
         pending = list(self._background)
         for task in pending:
             task.cancel()
@@ -193,8 +195,43 @@ class OmniPlugin(Star):
     def _image_file(self, data: bytes, prefix: str = "omni") -> str:
         return self.temp.write(data, image_suffix(data), prefix)
 
-    async def _render_html(self, tmpl: str, data: dict) -> str:
-        return await self.html_render(tmpl, data, return_url=True)
+    async def _render_html(
+        self,
+        tmpl: str,
+        data: dict,
+        *,
+        options: dict | None = None,
+        return_url: bool = False,
+        umo: str | None = None,
+        prefix: str = "render",
+    ) -> str:
+        """用 AstrBot 的渲染服务把 HTML 模板转成图片，默认返回插件临时目录里的图片路径。
+
+        渲染服务的 Jinja2 不自动转义，所以在这里统一开启；要原样输出的内容在模板里写 `| safe`。
+        """
+        if "AstrBotT2IShiki" not in tmpl:
+            tmpl += SKIP_SHIKI
+        tmpl = f"{{% autoescape true %}}{tmpl}{{% endautoescape %}}"
+        options = {"timeout": RENDER_PAGE_TIMEOUT_MS, **(options or {})}
+        error = "渲染服务没有返回图片"
+        for _ in range(2):
+            result = await asyncio.wait_for(
+                self.html_render(tmpl, data, return_url=return_url, options=options, umo=umo), RENDER_TIMEOUT
+            )
+            if return_url:
+                return result
+            # 服务端出错时，AstrBot 会把错误内容也存成图片文件，要看文件头才知道成没成功
+            source = Path(result)
+            content = await asyncio.to_thread(source.read_bytes)
+            source.unlink(missing_ok=True)
+            if content.startswith((b"\x89PNG", b"\xff\xd8")):
+                return self._image_file(content, prefix)
+            error = f"渲染服务没有返回图片: {content[:200].decode('utf-8', errors='replace')}"
+        raise RuntimeError(error)
+
+    def _renderer(self, event: AstrMessageEvent, prefix: str):
+        """绑定当前会话的渲染函数，按会话所用的配置文件选择渲染服务。"""
+        return partial(self._render_html, umo=event.unified_msg_origin, prefix=prefix)
 
     def _nycnm(self) -> tuple[str, float]:
         cfg = self._cfg("nycnm")
@@ -251,9 +288,8 @@ class OmniPlugin(Star):
                 if kind == "text":
                     new_chain.append(Comp.Plain(content))
                     continue
-                path = self.temp.new_path(".png", "md")
                 try:
-                    await markdown2img.render(self.browser, content, path)
+                    path = await markdown2img.render(self._renderer(event, "md"), content)
                     new_chain.append(Comp.Image.fromFileSystem(path))
                 except Exception as exc:
                     logger.error(f"[Markdown 转图片] 渲染失败: {exc}")
@@ -956,13 +992,12 @@ class OmniPlugin(Star):
             return
         chain = []
         if self._cfg("weather").get("send_mode", "text") == "image":
+            render = self._renderer(event, "weather")
             try:
                 if now:
-                    chain.append(Comp.Image.fromURL(await weather.render_current(self._render_html, now)))
+                    chain.append(Comp.Image.fromFileSystem(await weather.render_current(render, now)))
                 if days:
-                    chain.append(
-                        Comp.Image.fromURL(await weather.render_forecast(self._render_html, city, days, tips))
-                    )
+                    chain.append(Comp.Image.fromFileSystem(await weather.render_forecast(render, city, days, tips)))
             except Exception as exc:  # 文转图服务不可用时改发文字
                 logger.warning(f"[天气] 渲染图片失败，改用文字: {exc}")
                 chain = []
@@ -1049,7 +1084,7 @@ class OmniPlugin(Star):
         yield event.plain_result(f"🔍 正在获取 UID: {uid} 的数据...")
         try:
             path = await aicu.analyze(
-                self.browser, uid, str(self._cfg("aicu").get("cookie") or ""), self.data_dir / "tmp"
+                self._renderer(event, "aicu"), uid, str(self._cfg("aicu").get("cookie") or "")
             )
         except Exception as exc:
             logger.error(f"[AICU] 处理失败: {exc}", exc_info=True)
@@ -1234,7 +1269,6 @@ class OmniPlugin(Star):
         """查看系统运行状态图：CPU、内存、磁盘、网络与运行时长"""
         if not self._on("status"):
             return
-        output_path = self.temp.new_path(".png", "status")
         platform_name = getattr(getattr(event, "platform_meta", None), "name", None) or event.get_platform_name()
         try:
             stars = self.context.get_all_stars() if hasattr(self.context, "get_all_stars") else []
@@ -1242,13 +1276,12 @@ class OmniPlugin(Star):
         except Exception:
             plugins_count = 0
         try:
-            await status.render_status_image(
-                self.browser,
+            output_path = await status.render_status_image(
+                self._renderer(event, "status"),
                 self._cfg("status"),
                 platform_name=str(platform_name or ""),
                 avatar_url=status.resolve_avatar_url(event),
                 plugins_count=plugins_count,
-                output_path=output_path,
                 data_dir=self.data_dir,
             )
         except Exception as exc:

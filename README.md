@@ -67,11 +67,12 @@ QQ 资料卡片（`/盒`）、上传群相册和「@ 工具」已移到[社交�
 
 其余可选项：B 站查询的 AICU Cookie（不填时设备信息不可用）、图片标签识别的 Gradio 地址与模型（默认 `smilingwolf-wd-tagger.hf.space`，可换成自建的同款 Space）。
 
-**系统状态自定义字体**：本插件不内置状态图字体，留空默认使用系统字体。如需自定义样式，可在「插件配置 → 系统状态」中分别上传「标题与页脚字体」和「数据与信息字体」（支持 `.ttf` / `.otf` / `.woff` / `.woff2`）。
+**系统状态自定义字体**：本插件不内置状态图字体，留空默认使用文转图服务的字体。如需自定义样式，可在「插件配置 → 系统状态」中分别上传「标题与页脚字体」和「数据与信息字体」（支持 `.ttf` / `.otf` / `.woff` / `.woff2`，单个不超过 15 MB）。
 
 ## 运行依赖
 
-- B 站查询、Markdown 转图片和系统状态使用 Playwright Chromium，缺失时首次使用会自动执行 `playwright install chromium`。
+- B 站查询、Markdown 转图片、系统状态和天气图片由 AstrBot 的文转图服务生成，本机不用装浏览器。服务地址在 AstrBot 的「文本转图像服务 API 地址」里设置，留空用官方公共服务；图上的内容会发给该服务，介意的话可以自建。
+- Markdown 里的公式需要文转图服务能访问 jsDelivr，访问不了时公式按原文显示。
 - 二维码识别优先用 pyzbar（Linux 需 `apt install libzbar0`），不可用时自动改用 OpenCV（如已安装）。
 - 数学图像里有中文时需要系统中文字体，如 `apt install fonts-noto-cjk`。
 

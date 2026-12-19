@@ -18,7 +18,8 @@ UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
 )
-
+# AstrBot 会给每个模板塞进 2 MB 多的代码高亮脚本，让出图多花几秒；模板里已有这个标记时它就不再添加
+SKIP_SHIKI = "{# astrbot-t2i-shiki-runtime #}"
 
 BEIJING = timezone(timedelta(hours=8))
 

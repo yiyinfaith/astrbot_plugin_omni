@@ -6,23 +6,34 @@ import asyncio
 import html
 import re
 import uuid
+from typing import Awaitable, Callable
 
 from astrbot.api import logger
 
-from .browser import SharedBrowser, block_private_requests
+from .common import SKIP_SHIKI
+from .url_guard import inline_image
 
 MD_PATTERN = re.compile(r"(<md>.*?</md>)", re.DOTALL)
 # 公式先原样保护起来，避免 Markdown 把 * 当成斜体、把 \\ 和 \{ 里的反斜杠吃掉
-MATH_PATTERN = re.compile(
-    r"\$\$.+?\$\$|\\\[.+?\\\]|\\\(.+?\\\)|\$(?![\s$])[^\n$]+?(?<!\s)\$",
-    re.DOTALL,
+# 「$ x^2 $」这种带空格的写法，要含有公式符号才算，免得把「$ 5 和 $ 10」当成公式
+_MATH = (
+    r"\$\$.+?\$\$|\\\[.+?\\\]|\\\(.+?\\\)|\$(?![\s$])[^\n$]+?(?<!\s)\$"
+    r"|\$ +(?=[^\n$]*[\\^_=])[^\n$]+? +\$"
 )
+MATH_PATTERN = re.compile(_MATH, re.DOTALL)
 # 优先匹配围栏代码块与行内代码，避免跨反引号把代码里的 $ 误识别为公式
 _CODE_OR_MATH_PATTERN = re.compile(
     r"(?P<code>```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]+`)"
-    r"|(?P<math>\$\$.+?\$\$|\\\[.+?\\\]|\\\(.+?\\\)|\$(?![\s$])[^\n$]+?(?<!\s)\$)",
+    rf"|(?P<math>{_MATH})",
     re.DOTALL,
 )
+
+_IMG_PATTERN = re.compile(r"<img\b[^>]*>", re.IGNORECASE)
+_SRC_PATTERN = re.compile(r'\bsrc="([^"]*)"', re.IGNORECASE)
+_ALT_PATTERN = re.compile(r'\balt="([^"]*)"', re.IGNORECASE)
+MAX_IMAGES = 10
+MATH_CLASS = "omni-math"
+Render = Callable[..., Awaitable[str]]
 
 INSTRUCTION = """
 当你需要发送包含复杂格式（如代码块、表格、嵌套列表等）的内容时，为了获得更好的显示效果，你可以将这部分内容渲染成一张图片。
@@ -54,25 +65,35 @@ def hello_world():
 </md>
 """
 
-HTML_TEMPLATE = """
-<!DOCTYPE html>
-<html>
+# Jinja2 模板：正文只通过 data 传入，内容里的 {{ }} 不会再被解析一次
+HTML_TEMPLATE = r"""<!DOCTYPE html>
+<html lang="zh-CN">
 <head>
     <meta charset="UTF-8">
+    <meta name="viewport" content="width={{ width }}, height=20">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline' https://cdn.jsdelivr.net; script-src 'unsafe-inline' https://cdn.jsdelivr.net; font-src https://cdn.jsdelivr.net">
     <title>Markdown Render</title>
+    {% if math %}
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.10/dist/katex.min.css" integrity="sha384-wcIxkf4k558AjM3Yz3BBFQUbk/zgIYC2R0QpeeYb+TwlBVMrlgLqwRjRtGZiK7ww" crossorigin="anonymous">
+    {% endif %}
     <style>
-        body {{
-            {width_style}
-            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, "Noto Sans CJK SC", "Microsoft YaHei", sans-serif, "Apple Color Emoji", "Segoe UI Emoji";
+        html { background: #fff; }
+        body {
+            {{ width_style }}
+            margin: 0 auto;
             padding: 25px;
-            display: inline-block;
+            background: #fff;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, "Noto Sans CJK SC", "Microsoft YaHei", sans-serif, "Apple Color Emoji", "Segoe UI Emoji";
             font-size: 16px;
+            overflow-wrap: break-word;
             -webkit-font-smoothing: antialiased;
             -moz-osx-font-smoothing: grayscale;
             text-rendering: optimizeLegibility;
-        }}
-        pre {{
-            background-color: #f6f8fa;
+        }
+        main > :first-child { margin-top: 0; }
+        main > :last-child { margin-bottom: 0; }
+        pre, pre.shiki {
+            background-color: #f6f8fa !important;
             border-radius: 6px;
             padding: 16px;
             overflow: auto;
@@ -80,30 +101,65 @@ HTML_TEMPLATE = """
             line-height: 1.45;
             white-space: pre-wrap;
             word-break: break-all;
-        }}
-        code {{
+        }
+        code {
             font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
-        }}
-        table {{ border-collapse: collapse; }}
-        th, td {{ border: 1px solid #d0d7de; padding: 6px 13px; }}
+        }
+        pre code { white-space: inherit; }
+        table { border-collapse: collapse; max-width: 100%; }
+        th, td { border: 1px solid #d0d7de; padding: 6px 13px; }
+        .short { white-space: nowrap; }
+        table.wide td { overflow-wrap: anywhere; }
+        table.tight .short { white-space: normal; }
+        img { max-width: 100%; }
+        .katex-display { max-width: 100%; overflow-x: auto; overflow-y: hidden; }
     </style>
-    <script type="text/x-mathjax-config">
-        MathJax.Hub.Config({{
-            tex2jax: {{
-                inlineMath: [['$','$'], ['\\\\(','\\\\)']],
-                displayMath: [['$$','$$'], ['\\\\[','\\\\]']],
-                processEscapes: true
-            }},
-            "HTML-CSS": {{ scale: 100, linebreaks: {{ automatic: true }} }},
-            SVG: {{ linebreaks: {{ automatic: true }} }}
-        }});
-    </script>
-    <script type="text/javascript" async
-        src="https://cdnjs.cloudflare.com/ajax/libs/mathjax/2.7.7/MathJax.js?config=TeX-MML-AM_CHTML">
-    </script>
 </head>
 <body>
-    {content}
+    <main>{{ content | safe }}</main>
+    {% if math %}
+    <script src="https://cdn.jsdelivr.net/npm/katex@0.16.10/dist/katex.min.js" integrity="sha384-hIoBPJpTUs74ddyc4bFZSM1TVlQDA60VBbJS0oA934VSz82sBx1X7kSx2ATBDIyd" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/katex@0.16.10/dist/contrib/auto-render.min.js" integrity="sha384-43gviWU0YVjaDtb/GhzOouOXtZMP/7XUzwPTstBeZFe/+rCMvRwr4yROQP43s0Xk" crossorigin="anonymous"></script>
+    {% endif %}
+    <script>
+        if (window.AstrBotT2IShiki) {
+            try {
+                window.AstrBotT2IShiki.highlightAllCodeBlocks(document.body, "github-light");
+            } catch (e) {}
+        }
+        // 短内容的单元格不换行，否则中文短列会被挤成一字一行；表格撑破页面时先让长单元格断行，还不够再放开
+        document.querySelectorAll("th, td").forEach(function (el) {
+            if (el.textContent.trim().length <= 6) el.classList.add("short");
+        });
+        window.addEventListener("load", function () {
+            document.querySelectorAll("table").forEach(function (el) {
+                for (const level of ["wide", "tight"]) {
+                    if (el.offsetWidth > el.parentElement.clientWidth) el.classList.add(level);
+                }
+            });
+        }, { once: true });
+        if (window.renderMathInElement) {
+            const options = {
+                delimiters: [
+                    { left: "$$", right: "$$", display: true },
+                    { left: "\\[", right: "\\]", display: true },
+                    { left: "\\(", right: "\\)", display: false },
+                    { left: "$", right: "$", display: false }
+                ],
+                throwOnError: false
+            };
+            document.querySelectorAll(".omni-math").forEach((el) => window.renderMathInElement(el, options));
+            // 公式比页面宽时等比缩小，避免被裁掉
+            window.addEventListener("load", function () {
+                document.querySelectorAll(".katex-display").forEach(function (el) {
+                    if (el.clientWidth > 0 && el.scrollWidth > el.clientWidth) {
+                        const size = parseFloat(window.getComputedStyle(el).fontSize);
+                        el.style.fontSize = `${size * (el.clientWidth / el.scrollWidth) * 0.98}px`;
+                    }
+                });
+            }, { once: true });
+        }
+    </script>
 </body>
 </html>
 """
@@ -123,7 +179,7 @@ def split_markdown(text: str) -> list[tuple[str, str]]:
 
 
 def to_html(md_text: str) -> str:
-    """Markdown 转 HTML。原始 HTML 一律转义（内容来自 LLM，可能被诱导写进 <script>）；公式原样保留给 MathJax。"""
+    """Markdown 转 HTML。原始 HTML 一律转义（内容来自 LLM，可能被诱导写进 <script>）；公式原样保留给 KaTeX。"""
     import mistune
 
     nonce = uuid.uuid4().hex
@@ -141,39 +197,60 @@ def to_html(md_text: str) -> str:
     if not formulas:
         return body
     token_re = re.compile(rf"OMNIMATH{nonce}IDX(\d+)END")
-    return token_re.sub(lambda m: html.escape(formulas[int(m.group(1))], quote=True), body)
+
+    def restore(match: re.Match) -> str:
+        if match.group("tag"):  # 落在标签属性里（如图片说明）的公式只还原成文字
+            return token_re.sub(lambda m: html.escape(formulas[int(m.group(1))], quote=True), match.group("tag"))
+        return f'<span class="{MATH_CLASS}">{html.escape(formulas[int(match.group(1))], quote=True)}</span>'
+
+    return re.sub(rf"OMNIMATH{nonce}IDX(\d+)END|(?P<tag><[^>]*>)", restore, body)
 
 
-async def render(browser: SharedBrowser, md_text: str, output_path: str, scale: int = 2, width: int = 600) -> None:
-    width_style = f"width: {width}px; box-sizing: border-box;" if width else ""
-    html_text = HTML_TEMPLATE.format(content=to_html(md_text), width_style=width_style)
-    instance = await browser.get()
-    context = await instance.new_context(device_scale_factor=scale)
+async def inline_images(body: str) -> str:
+    """正文里的图片换成内嵌数据，非公网地址和下载失败的图片改成文字说明。"""
+    tags = list(_IMG_PATTERN.finditer(body))
+    sources = []
+    for tag in tags:
+        src = _SRC_PATTERN.search(tag.group(0))
+        sources.append(html.unescape(src.group(1)) if src else "")
+    unique = list(dict.fromkeys(filter(None, sources)))[:MAX_IMAGES]
+    inlined = dict(zip(unique, await asyncio.gather(*(inline_image(url) for url in unique))))
+    pieces, last = [], 0
+    for tag, source in zip(tags, sources):
+        pieces.append(body[last:tag.start()])
+        alt = _ALT_PATTERN.search(tag.group(0))
+        alt_text = alt.group(1) if alt else ""
+        data_uri = inlined.get(source)
+        if data_uri:
+            pieces.append(f'<img src="{html.escape(data_uri, quote=True)}" alt="{alt_text}" />')
+        else:
+            pieces.append(f"[图片{'：' + alt_text if alt_text else ''}]")
+        last = tag.end()
+    pieces.append(body[last:])
+    return "".join(pieces)
+
+
+async def render(render_html: Render, md_text: str, width: int = 600) -> str:
+    """渲染成图片并返回本地路径。"""
+    body = await asyncio.to_thread(to_html, md_text)
+    math = f'class="{MATH_CLASS}"' in body
+    data = {
+        "content": await inline_images(body),
+        "width": width,
+        "width_style": f"width: {width}px; box-sizing: border-box;",
+        "math": math,
+    }
+    # 视口高度取小值，让截图高度由内容决定
+    options = {
+        "full_page": True, "type": "png", "device_scale_factor_level": "ultra",
+        "viewport_width": width, "viewport_height": 20,
+    }
+    template = HTML_TEMPLATE if "<pre" in body else HTML_TEMPLATE + SKIP_SHIKI
     try:
-        await block_private_requests(context)
-        page = await context.new_page()
-        try:
-            await page.set_content(html_text, wait_until="networkidle", timeout=20000)
-        except Exception as exc:  # MathJax CDN 不通时也继续截图
-            logger.warning(f"[Markdown 转图片] 页面加载未完成: {exc}")
-        try:
-            await asyncio.wait_for(
-                page.evaluate(
-                    "() => new Promise(resolve => {"
-                    "  if (window.MathJax && MathJax.Hub) {"
-                    "    MathJax.Hub.Queue(['Typeset', MathJax.Hub, resolve]);"
-                    "  } else {"
-                    "    resolve();"
-                    "  }"
-                    "})"
-                ),
-                timeout=10.0,
-            )
-        except Exception:
-            pass
-        body = await page.query_selector("body")
-        if not body:
-            raise RuntimeError("无法找到 <body> 元素进行截图。")
-        await body.screenshot(path=output_path)
-    finally:
-        await context.close()
+        return await render_html(template, data, options=options)
+    except Exception as exc:
+        if not math:
+            raise
+        # 公式库的 CDN 不通时页面加载不完，去掉它至少能出图
+        logger.warning(f"[Markdown 转图片] 带公式渲染失败，改为不排版公式重试: {exc}")
+        return await render_html(template, {**data, "math": False}, options=options)

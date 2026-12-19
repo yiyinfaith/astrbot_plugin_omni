@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta name="viewport" content="width=1000, height=1872" />
 <style>
 .circle-progress {
     --progress: 0;
@@ -23,13 +23,13 @@
 {% if title_font %}
 @font-face {
     font-family: "OmniStatusTitle";
-    src: url("{{ font_url_prefix }}title_font") format("{{ title_font.format }}");
+    src: url("{{ title_font.data_uri }}") format("{{ title_font.format }}");
 }
 {% endif %}
 {% if body_font %}
 @font-face {
     font-family: "OmniStatusBody";
-    src: url("{{ font_url_prefix }}body_font") format("{{ body_font.format }}");
+    src: url("{{ body_font.data_uri }}") format("{{ body_font.format }}");
 }
 {% endif %}
 * {
@@ -39,6 +39,13 @@
 }
 :root {
     --main-color: #5546a3;
+}
+html, body {
+    background-color: #ebe4f2;
+}
+#app {
+    width: 1000px;
+    margin: 0 auto;
 }
 #background-page {
     width: 100%;
@@ -215,7 +222,7 @@
         <img class="__bg-image" src="{{ background_image }}" alt="" />
         {% endif %}
         <div class="__title">
-            <img src="{{ avatar }}" class="__title-image" alt="Bot Profile" />
+            {% if avatar %}<img src="{{ avatar }}" class="__title-image" alt="" />{% endif %}
             <span class="__title-text" id="config_name">{{ bot_name }}</span>
         </div>
         <ul class="__dashboard" id="config_dashboard">
@@ -244,7 +251,7 @@
             {% endfor %}
         </ul>
         <p class="__footer" id="config_footer">{{ uptime_text }}</p>
-        <img class="__footer-image" src="{{ footer_logo }}" alt="Logo" />
+        {% if footer_logo %}<img class="__footer-image" src="{{ footer_logo }}" alt="" />{% endif %}
     </div>
 </div>
 </body>

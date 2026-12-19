@@ -1,8 +1,10 @@
-"""系统状态图：采集宿主机资源并通过 SharedBrowser 渲染状态卡片。"""
+"""系统状态图：采集宿主机资源并渲染状态卡片。"""
 
 from __future__ import annotations
 
 import asyncio
+import base64
+import io
 import math
 import platform
 import random
@@ -10,12 +12,12 @@ import re
 import time
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import Any, Awaitable, Callable
 
 from astrbot.api import logger
 
-from .browser import SharedBrowser, block_private_requests, is_public_url
 from .common import ASSET_DIR
+from .url_guard import inline_image, is_public_url
 
 STATUS_DATA_DIR = ASSET_DIR / "status"
 TEMPLATE_PATH = Path(__file__).resolve().parent / "templates" / "status.html"
@@ -23,8 +25,11 @@ DEFAULT_BG_FILES = ("white_saint.txt", "ba.txt")
 FALLBACK_AVATAR = "https://avatars.githubusercontent.com/u/197911947?s=96&v=4"
 FOOTER_LOGO = "https://avatars.githubusercontent.com/u/197911947?s=96&v=4"
 MAX_CUSTOM_FONT_BYTES = 15 * 1024 * 1024
-# 字体由请求拦截直接返回本地文件。中文字体常有 10 MB 以上，内嵌进 HTML 会让渲染慢几十秒
-FONT_URL_PREFIX = "https://status-font.invalid/"
+# 字体内嵌进页面发给渲染服务。中文字体常有 10 MB 以上，先裁剪到图上用到的字，裁剪后仍超过这个大小就不用它
+MAX_INLINE_FONT_BYTES = 2 * 1024 * 1024
+# 宽度与模板里 #app 的设计宽度一致；高度由 full_page 按内容撑开
+RENDER_OPTIONS = {"full_page": True, "type": "png", "viewport_width": 1000, "viewport_height": 1872}
+Render = Callable[..., Awaitable[str]]
 FONT_FORMATS: dict[str, tuple[str, str]] = {
     ".ttf": ("font/ttf", "truetype"),
     ".otf": ("font/otf", "opentype"),
@@ -194,20 +199,49 @@ def pick_background_url(cfg: dict, rng: random.Random | None = None) -> str:
     return chooser.choice(candidates)
 
 
-async def _serve_fonts(context: Any, cfg: dict, data_dir: Path | None) -> None:
-    """让页面里的字体地址返回用户上传的文件；须在 block_private_requests 之后注册，后注册的优先匹配。"""
+@lru_cache(maxsize=4)
+def _subset_font(path: str, mtime: float, chars: str) -> tuple[bytes, str, str]:
+    """把字体裁剪到图上用到的字，返回 (字体数据, MIME, CSS format)。mtime 只用于换字体后让缓存失效。"""
+    from fontTools import subset
 
-    async def handle(route):
-        key = route.request.url.removeprefix(FONT_URL_PREFIX)
-        font = resolve_uploaded_font(cfg.get(key), data_dir) if key in ("title_font", "body_font") else None
-        if font is None:
-            await route.abort()
-            return
-        await route.fulfill(
-            path=font["path"], headers={"Content-Type": font["mime"], "Access-Control-Allow-Origin": "*"}
+    options = subset.Options()
+    options.drop_tables += ["meta"]  # 不认识的表会刷一条警告
+    font = subset.load_font(path, options)
+    try:
+        subsetter = subset.Subsetter(options)
+        subsetter.populate(text=chars)
+        subsetter.subset(font)
+        font.flavor = None
+        out = io.BytesIO()
+        font.save(out)
+        kind = "opentype" if font.sfntVersion == "OTTO" else "truetype"
+    finally:
+        font.close()
+    return out.getvalue(), "font/otf" if kind == "opentype" else "font/ttf", kind
+
+
+def embed_font(font: dict[str, str] | None, text: str) -> dict[str, str] | None:
+    """把上传的字体裁剪后转成 data URI；太大或无法读取时返回 None，改用系统字体。"""
+    if font is None:
+        return None
+    path = Path(font["path"])
+    chars = "".join(sorted(set(text) | {chr(i) for i in range(32, 127)}))
+    try:
+        try:
+            data, mime, kind = _subset_font(str(path), path.stat().st_mtime, chars)
+        except Exception as exc:
+            logger.warning(f"[系统状态] 字体 {path.name} 无法裁剪，尝试使用完整字体: {exc}")
+            data, mime, kind = path.read_bytes(), font["mime"], font["format"]
+    except OSError as exc:
+        logger.warning(f"[系统状态] 字体 {path.name} 读取失败，改用系统字体: {exc}")
+        return None
+    if len(data) > MAX_INLINE_FONT_BYTES:
+        logger.warning(
+            f"[系统状态] 字体 {path.name} 有 {len(data) / 1024 / 1024:.1f} MB，"
+            f"超过 {MAX_INLINE_FONT_BYTES // 1024 // 1024} MB 上限，改用系统字体"
         )
-
-    await context.route(f"{FONT_URL_PREFIX}**", handle)
+        return None
+    return {"data_uri": f"data:{mime};base64,{base64.b64encode(data).decode('ascii')}", "format": kind}
 
 
 def _sample_static_metrics(
@@ -327,7 +361,7 @@ async def collect_metrics(plugins_count: int, sample_seconds: float = 1.0) -> di
     return await asyncio.to_thread(_end, cpu_start, net_start, elapsed)
 
 
-def render_html(
+def build_context(
     metrics: dict[str, Any],
     cfg: dict,
     *,
@@ -336,10 +370,8 @@ def render_html(
     bot_name: str = "AstrBot",
     background_image: str | None = None,
     data_dir: Path | None = None,
-) -> str:
-    """使用 autoescape=True 的 Jinja2 模板生成安全 HTML。"""
-    from jinja2 import Environment, select_autoescape
-
+) -> dict[str, Any]:
+    """生成 status.html 的模板数据；转义由渲染入口统一开启。"""
     colors = [
         rgba_to_hex(cfg.get("dashboardTextColor1"), rgba_to_hex(DEFAULTS["dashboardTextColor1"])),
         rgba_to_hex(cfg.get("dashboardTextColor2"), rgba_to_hex(DEFAULTS["dashboardTextColor2"])),
@@ -377,24 +409,21 @@ def render_html(
         "dashed_color": rgba_to_hex(cfg.get("Dashedboxcolor"), rgba_to_hex(DEFAULTS["Dashedboxcolor"])),
     }
 
-    title_font = resolve_uploaded_font(cfg.get("title_font"), data_dir)
-    body_font = resolve_uploaded_font(cfg.get("body_font"), data_dir)
-
-    env = Environment(autoescape=select_autoescape(["html", "xml"]))
-    template = env.from_string(TEMPLATE_PATH.read_text(encoding="utf-8"))
-    return template.render(
-        bot_name=bot_name,
-        avatar=safe_avatar,
-        footer_logo=FOOTER_LOGO,
-        background_image=bg,
-        title_font=title_font,
-        body_font=body_font,
-        font_url_prefix=FONT_URL_PREFIX,
-        style=style,
-        dashboard=dashboard,
-        information=information,
-        uptime_text=metrics["uptime_text"],
-    )
+    data = {
+        "bot_name": bot_name,
+        "avatar": safe_avatar,
+        "footer_logo": FOOTER_LOGO,
+        "background_image": bg,
+        "style": style,
+        "dashboard": dashboard,
+        "information": information,
+        "uptime_text": metrics["uptime_text"],
+    }
+    texts = [bot_name, data["uptime_text"], *(v for row in information for v in row.values())]
+    texts += [str(item[key]) for item in dashboard for key in ("label", "title")]
+    for key in ("title_font", "body_font"):
+        data[key] = embed_font(resolve_uploaded_font(cfg.get(key), data_dir), "".join(map(str, texts)))
+    return data
 
 
 def resolve_avatar_url(event: Any) -> str:
@@ -407,35 +436,32 @@ def resolve_avatar_url(event: Any) -> str:
 
 
 async def render_status_image(
-    browser: SharedBrowser,
+    render_html: Render,
     cfg: dict,
     *,
     platform_name: str,
     avatar_url: str,
     plugins_count: int,
-    output_path: str,
     data_dir: Path | None = None,
 ) -> str:
     metrics = await collect_metrics(plugins_count)
-    html_content = render_html(
-        metrics,
-        cfg,
-        platform_name=platform_name,
-        avatar_url=avatar_url,
-        data_dir=data_dir,
+    # 裁剪大字体要几秒，放到线程里避免卡住主循环
+    data = await asyncio.to_thread(
+        build_context, metrics, cfg, platform_name=platform_name, avatar_url=avatar_url, data_dir=data_dir
     )
+    data["background_image"], data["avatar"], data["footer_logo"] = await asyncio.gather(
+        inline_image(data["background_image"], max_width=1000),
+        inline_image(data["avatar"], max_width=170),
+        inline_image(data["footer_logo"], max_width=170),
+    )
+    data["avatar"] = data["avatar"] or data["footer_logo"]
 
-    instance = await browser.get()
-    context = await instance.new_context(viewport={"width": 1000, "height": 1872})
+    template = TEMPLATE_PATH.read_text(encoding="utf-8")
     try:
-        await block_private_requests(context)
-        await _serve_fonts(context, cfg, data_dir)
-        page = await context.new_page()
-        try:
-            await page.set_content(html_content, wait_until="networkidle", timeout=20000)
-        except Exception as exc:
-            logger.warning(f"[系统状态] 页面外部资源加载未完全完成，继续截图: {exc}")
-        await page.screenshot(path=output_path, full_page=True)
-    finally:
-        await context.close()
-    return output_path
+        return await render_html(template, data, options=dict(RENDER_OPTIONS))
+    except Exception as exc:
+        if not data["title_font"] and not data["body_font"]:
+            raise
+        logger.warning(f"[系统状态] 带自定义字体渲染失败，改用系统字体重试: {exc}")
+        data.update(title_font=None, body_font=None)
+        return await render_html(template, data, options=dict(RENDER_OPTIONS))

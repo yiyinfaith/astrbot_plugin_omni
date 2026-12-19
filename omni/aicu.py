@@ -3,21 +3,26 @@
 from __future__ import annotations
 
 import asyncio
-import time
-import uuid
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
+from typing import Awaitable, Callable
 
 from astrbot.api import logger
 
-from .browser import SharedBrowser, block_private_requests
+from .url_guard import inline_image
 
 BILI_API_URL = "https://worker.aicu.cc/api/bili/space"
 MARK_API_URL = "https://api.aicu.cc/api/v3/user/getusermark"
 REPLY_API_URL = "https://api.aicu.cc/api/v3/search/getreply"
 REPLY_PAGE_SIZE = 100
 DEFAULT_AVATAR_URL = "https://i0.hdslb.com/bfs/face/member/noface.jpg"
+# 视口高度取小值，让截图高度由内容决定
+RENDER_OPTIONS = {
+    "full_page": True, "type": "png", "device_scale_factor_level": "ultra",
+    "viewport_width": 568, "viewport_height": 200,
+}
+Render = Callable[..., Awaitable[str]]
 TEMPLATE_PATH = Path(__file__).resolve().parent / "templates" / "aicu.html"
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36",
@@ -151,10 +156,8 @@ def parse_replies(reply_raw) -> dict:
     }
 
 
-async def analyze(browser: SharedBrowser, uid: str, cookie: str, output_dir: Path) -> str | None:
+async def analyze(render_html: Render, uid: str, cookie: str) -> str | None:
     """返回生成的图片路径；数据完全拿不到时返回 None。"""
-    import jinja2
-
     bili_raw, mark_raw, reply_raw = await fetch_all(uid, cookie)
     if not bili_raw and not reply_raw:
         return None
@@ -162,29 +165,12 @@ async def analyze(browser: SharedBrowser, uid: str, cookie: str, output_dir: Pat
     device_name, history_names = parse_device(mark_raw, bool(cookie))
     replies = parse_replies(reply_raw)
     stats = replies["stats"]
-    # 昵称、签名、评论都是 B 站用户写的，必须转义后再放进页面
-    template = jinja2.Environment(autoescape=True).from_string(TEMPLATE_PATH.read_text(encoding="utf-8"))
-    html = template.render(
-        uid=uid, profile=profile, device_name=device_name, history_names=history_names[:10],
-        total_count=replies["count"], avg_length=stats["avg_length"], active_hour=stats["active_hour"],
-        hour_dist=stats["hour_dist"], max_hour_count=stats["max_hour_count"], replies=replies["list"],
-        generate_time=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-    )
-    output_dir.mkdir(parents=True, exist_ok=True)
-    path = output_dir / f"aicu_{uid}_{int(time.time())}_{uuid.uuid4().hex[:8]}.png"
-    instance = await browser.get()
-    page = await instance.new_page(viewport={"width": 600, "height": 800}, device_scale_factor=2)
-    try:
-        await block_private_requests(page)
-        try:
-            await page.set_content(html, wait_until="networkidle", timeout=20000)
-        except Exception as exc:
-            logger.warning(f"[AICU] 页面外部资源加载未完全完成，继续截图: {exc}")
-        try:
-            await page.locator(".container").screenshot(path=str(path))
-        except Exception as exc:
-            logger.warning(f"[AICU] 局部截图失败，尝试全页截图: {exc}")
-            await page.screenshot(path=str(path), full_page=True)
-    finally:
-        await page.close()
-    return str(path)
+    profile["avatar"] = await inline_image(profile["avatar"]) or await inline_image(DEFAULT_AVATAR_URL)
+    # 昵称、签名、评论都是 B 站用户写的：只作为数据传入，由渲染入口统一自动转义
+    data = {
+        "uid": uid, "profile": profile,
+        "device_name": device_name, "history_names": history_names[:10],
+        "total_count": replies["count"], "avg_length": stats["avg_length"], "active_hour": stats["active_hour"],
+        "replies": replies["list"],
+    }
+    return await render_html(TEMPLATE_PATH.read_text(encoding="utf-8"), data, options=dict(RENDER_OPTIONS))

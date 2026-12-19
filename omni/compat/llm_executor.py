@@ -35,7 +35,7 @@ from astrbot.core.star.filter.platform_adapter_type import PlatformAdapterTypeFi
 
 from astrbot.core.star.star_handler import StarHandlerMetadata, star_handlers_registry
 
-from ..browser import is_public_url
+from ..url_guard import is_public_url
 
 QQ_OFFICIAL_PLATFORMS = frozenset({'qq_official', 'qq_official_webhook'})
 

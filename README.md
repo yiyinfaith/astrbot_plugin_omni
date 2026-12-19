@@ -23,7 +23,6 @@
 | 天气 | `/天气 [城市]` | 实况、未来 3 天预报和生活指数 |
 | 翻译 | `/翻译 <目标语种> <内容>` | 百度翻译，28 种语言；只发 `/翻译` 查看语种 |
 | IP / 域名 | `/查IP <IP或域名>`、`/查域名 <域名>` | 归属地与运营商、Whois 注册信息 |
-| B 站查询 | `/B站查询 <UID>` | 基于 AICU 生成用户评论画像图 |
 | 点赞 | `赞我`、`赞@某人`、`/订阅点赞` | 仅 QQ（aiocqhttp）；订阅后每天首次有人点赞时自动给你点赞，再发一次 `/订阅点赞` 取消 |
 | 对话回退 | `/回退 [轮数]`、`/取消回退` | 不满意回复时删掉最近几轮对话（默认 1 轮，最多 10 轮）重新提问；下一次对话前可恢复 |
 | 查看上下文 | `/上下文`、`/context` | 最近一次请求时模型实际收到的上下文 Token（含人格、工具说明、临时提示和历史）和占模型上限的比例，不是历次累计 |
@@ -65,13 +64,13 @@ QQ 资料卡片（`/盒`）、上传群相册和「@ 工具」已移到[社交�
 
 **柠柚 API（梗图猜词、历史上的今天）**：在 [柠柚 API](https://api.nycnm.cn) 注册，于用户中心获取 API Key，填入「柠柚 API → 柠柚 API Key」。未填时历史上的今天改用免费文字接口。
 
-其余可选项：B 站查询的 AICU Cookie（不填时设备信息不可用）、图片标签识别的 Gradio 地址与模型（默认 `smilingwolf-wd-tagger.hf.space`，可换成自建的同款 Space）。
+其余可选项：图片标签识别的 Gradio 地址与模型（默认 `smilingwolf-wd-tagger.hf.space`，可换成自建的同款 Space）。
 
 **系统状态自定义字体**：本插件不内置状态图字体，留空默认使用文转图服务的字体。如需自定义样式，可在「插件配置 → 系统状态」中分别上传「标题与页脚字体」和「数据与信息字体」（支持 `.ttf` / `.otf` / `.woff` / `.woff2`，单个不超过 15 MB）。
 
 ## 运行依赖
 
-- B 站查询、Markdown 转图片、系统状态和天气图片由 AstrBot 的文转图服务生成，本机不用装浏览器。服务地址在 AstrBot 的「文本转图像服务 API 地址」里设置，留空用官方公共服务；图上的内容会发给该服务，介意的话可以自建。
+- Markdown 转图片、系统状态和天气图片由 AstrBot 的文转图服务生成，本机不用装浏览器。服务地址在 AstrBot 的「文本转图像服务 API 地址」里设置，留空用官方公共服务；图上的内容会发给该服务，介意的话可以自建。
 - Markdown 里的公式需要文转图服务能访问 jsDelivr，访问不了时公式按原文显示。
 - 二维码识别优先用 pyzbar（Linux 需 `apt install libzbar0`），不可用时自动改用 OpenCV（如已安装）。
 - 数学图像里有中文时需要系统中文字体，如 `apt install fonts-noto-cjk`。
@@ -93,7 +92,6 @@ QQ 资料卡片（`/盒`）、上传群相册和「@ 工具」已移到[社交�
 [meanig](https://github.com/ttq7/meanig)、
 [primermath](https://github.com/tenno1174/astrbot_plugin_primermath)、
 [runes](https://github.com/yuweitk/astrbot_plugin_runes)、
-[aicu](https://github.com/Huahuatgc/astrbot_plugin_aicu)、
 [gengtu](https://github.com/ningyou8023/astrbot_plugin_gengtu)、
 [ipquery](https://github.com/TianLang-Hacker/astrbot_plugin_ipquery)、
 [markdown2img](https://github.com/t0saki/astrbot_plugin_markdown2img)、

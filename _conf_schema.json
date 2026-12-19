@@ -345,25 +345,6 @@
       }
     }
   },
-  "aicu": {
-    "description": "B 站查询（AICU）",
-    "type": "object",
-    "items": {
-      "enable": {
-        "description": "启用",
-        "type": "bool",
-        "default": true,
-        "hint": "`/B站查询 <UID>`"
-      },
-      "cookie": {
-        "description": "AICU 网站 Cookie",
-        "type": "string",
-        "default": "",
-        "secret": true,
-        "hint": "可选，需包含 ASession=...；浏览器登录 aicu.cc 后按 F12 在网络请求中复制。不填时设备信息不可用"
-      }
-    }
-  },
   "math_plotter": {
     "description": "数学绘图",
     "type": "object",

@@ -19,7 +19,6 @@ from astrbot.api.star import Context, Star, StarTools
 from astrbot.api.provider import ProviderRequest
 
 from .omni import (
-    aicu,
     compact,
     fun,
     ipquery,
@@ -77,7 +76,7 @@ HANDLER_FEATURES = {
     "sensoji_explain": "sensoji", "runes_divination": "runes", "gengtu_question": "gengtu",
     "gengtu_answer": "gengtu", "random_image": "safebooru", "tag": "tagger", "qrcode": "qrcode",
     "weather_cmd": "weather", "translate_cmd": "translation", "ip_query": "ipquery", "whois_query": "ipquery",
-    "aicu_uid": "aicu", "like_me": "zanwo", "subscribe_like": "zanwo",
+    "like_me": "zanwo", "subscribe_like": "zanwo",
     "rewind_cmd": "rewind", "cancel_rewind": "rewind",
     "context_cmd": "compact", "compact_cmd": "compact",
     "restart_system": "restart",
@@ -1068,32 +1067,6 @@ class OmniPlugin(Star):
             return
         target = command_rest(event).split(maxsplit=1)
         yield event.plain_result(await ipquery.fetch_whois_info(target[0]) if target else ipquery.WHOIS_USAGE)
-
-    # ------------------------------------------------------------ B 站查询（AICU）
-
-    @filter.command("B站查询", alias={"b站查询"})
-    async def aicu_uid(self, event: AstrMessageEvent):
-        """B站查询 <UID>：用户评论画像"""
-        if not self._on("aicu"):
-            return
-        args = command_rest(event).split(maxsplit=1)
-        uid = args[0] if args else ""
-        if not uid.isdigit():
-            yield event.plain_result("❌ 请输入纯数字 UID，例如 /B站查询 2")
-            return
-        yield event.plain_result(f"🔍 正在获取 UID: {uid} 的数据...")
-        try:
-            path = await aicu.analyze(
-                self._renderer(event, "aicu"), uid, str(self._cfg("aicu").get("cookie") or "")
-            )
-        except Exception as exc:
-            logger.error(f"[AICU] 处理失败: {exc}", exc_info=True)
-            yield event.plain_result("❌ 插件运行错误，请查看后台日志。")
-            return
-        if path is None:
-            yield event.plain_result("❌ 数据获取失败。请检查配置中的 Cookie 是否正确。")
-            return
-        yield event.image_result(path)
 
     # ------------------------------------------------------------ 数学绘图（仅函数工具）
 

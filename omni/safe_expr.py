@@ -148,8 +148,10 @@ def _check(node: ast.AST) -> None:
         for item in node.values:
             _check(item)
     elif isinstance(node, ast.Call):
-        if not isinstance(node.func, ast.Name) or node.func.id not in FUNCTIONS or node.keywords:
+        if not isinstance(node.func, ast.Name) or node.keywords:
             raise UnsafeExpression("不支持的函数调用")
+        if node.func.id not in FUNCTIONS:
+            raise UnsafeExpression(f"不支持的函数「{node.func.id}」")
         for arg in node.args:
             _check(arg)
     elif isinstance(node, ast.Tuple):

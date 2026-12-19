@@ -219,7 +219,8 @@ def render_fortune(data: dict, font_dir: Path, output_dir: Path) -> str:
                     p1, p2 = poem_raw.split("。", 1)
                     if p2.strip():
                         poem_parts = (p1 + "。", p2.strip())
-                if fortune_info and poem_parts and poem_parts[1]:
+                # 竖排只用于签文（如“第一签 大吉”）。解签文字由模型写，里面出现“诗文：”时仍按横排
+                if 0 < len(fortune_info) <= 12 and poem_parts and poem_parts[1]:
                     first_vertical = False
                     col1 = list(fortune_info)
                     col3 = list(poem_parts[0])

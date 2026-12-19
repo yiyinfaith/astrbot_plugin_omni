@@ -127,10 +127,12 @@ def _shrink(mime: str, data: bytes, max_width: int) -> tuple[str, bytes]:
     """大图缩到页面用得上的宽度，减小发给渲染服务的数据量；处理不了就用原图。"""
     if len(data) <= _SHRINK_ABOVE_BYTES or mime == "image/svg+xml":
         return mime, data
-    from PIL import Image
+    from PIL import Image, ImageOps
 
     try:
-        with Image.open(io.BytesIO(data)) as img:
+        with Image.open(io.BytesIO(data)) as source:
+            # 手机照片靠 EXIF 记录方向，重新保存会丢掉，先把画面转正
+            img = ImageOps.exif_transpose(source)
             if img.width > max_width:
                 img.thumbnail((max_width, max(1, round(img.height * max_width / img.width))))
             alpha = img.mode in ("RGBA", "LA", "P")

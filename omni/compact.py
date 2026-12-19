@@ -162,9 +162,11 @@ async def describe(context: Any, conv_mgr: Any, umo: str) -> str:
         return "这个对话还没有请求记录（刚新建或刚回退），聊一句后再查看"
     provider = context.get_provider_by_id(last.provider_id)
     limit = _context_limit(provider, last.provider_model, agent.get("config") or {})
+    # 有的模型元数据里上限是 0，表示不知道
+    usage = f"{tokens:,} / {limit:,}（{tokens / limit:.1%}）" if limit > 0 else f"{tokens:,}（未知模型上限）"
     return "\n".join([
         f"📊 当前上下文（ID: {cid[:8]}...）",
-        f"上下文 Token: {tokens:,} / {limit:,}（{tokens / limit:.1%}）",
+        f"上下文 Token: {usage}",
         f"历史消息数: {len(messages):,}",
         f"模型: {last.provider_model}",
         "包含人格、工具说明、临时提示和全部历史",

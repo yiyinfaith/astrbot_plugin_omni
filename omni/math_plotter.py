@@ -28,6 +28,12 @@ CJK_CANDIDATES = [
     "Source Han Sans SC", "AR PL UMing CN", "AR PL UKai CN",
     "Droid Sans Fallback", "SimHei", "Microsoft YaHei",
 ]
+# 键盘上打不出、但模型常写的数学符号
+_SYMBOLS = str.maketrans({
+    "π": "pi", "θ": "theta", "φ": "phi", "ϕ": "phi", "×": "*", "·": "*", "⋅": "*", "÷": "/", "−": "-",
+    "（": "(", "）": ")", "，": ",",
+})
+_SUPERSCRIPTS = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁻", "0123456789-")
 _cjk_font: str | None = None
 _font_checked = False
 
@@ -72,8 +78,12 @@ class MathPlotterCore:
 
     @staticmethod
     def _preprocess_expr(raw: str) -> str:
-        """预处理：^ → **，max/min → Max/Min。"""
+        """预处理：数学符号和省略的乘号写全，^ → **，max/min → Max/Min。"""
         s = raw.strip()
+        s = re.sub(r"[⁰¹²³⁴⁵⁶⁷⁸⁹⁻]+", lambda m: f"**({m.group().translate(_SUPERSCRIPTS)})", s)
+        # 先补 2π、2x、2(x+1) 里省略的乘号；log10(、1e3 这类数字不动
+        s = re.sub(r"(?<![\w.])(\d+(?:\.\d+)?)\s*(?=[a-zA-Zπθφϕ(])(?![eE][+-]?\d)", r"\1*", s)
+        s = s.translate(_SYMBOLS)
         s = re.sub(r"(\d+|[a-zA-Z])\^(\d+)", r"\1**\2", s)
         s = re.sub(r"(\d+|[a-zA-Z])\^\((.+?)\)", r"\1**(\2)", s)
         # Python max/min → SymPy Max/Min
@@ -179,6 +189,103 @@ class MathPlotterCore:
             return x_vals, y_vals
         except Exception:
             return np.array([]), np.array([])
+
+    @staticmethod
+    def _find_poles(func, x: np.ndarray, y: np.ndarray) -> list[int]:
+        """找出 tan(x)、1/x 这类趋于无穷的点，返回它们左侧采样点的下标。"""
+        size = np.abs(y)
+        pairs = np.stack([size[:-1], size[1:]])
+        finite = np.isfinite(pairs)
+        peak = np.where(finite, pairs, 0).max(axis=0)
+        around = np.concatenate([[np.nan], size, [np.nan]])
+        outer = np.fmax(around[:-3], around[3:])
+        # 采样点两侧突然变高，或者恰好有一侧没有定义的地方，才值得细看
+        suspects = np.flatnonzero((peak > 1.8 * np.nan_to_num(outer)) & finite.any(axis=0) & (peak > 0))
+        suspects = suspects[np.argsort(peak[suspects])[::-1][:200]]
+
+        def is_pole(i: int) -> bool:
+            lo, hi, highest = x[i], x[i + 1], []
+            for _ in range(3):
+                fine = np.linspace(lo, hi, 101)
+                values = np.abs(MathPlotterCore._safe_numpy(func, fine)[1])
+                if not values.size:
+                    return False
+                at = int(np.nanargmax(values))
+                highest.append(float(values[at]))
+                lo, hi = fine[max(at - 1, 0)], fine[min(at + 1, 100)]
+            # 越靠近越大、没有上限的是无穷点；尖峰和跳跃放大看是有界的
+            return highest[-1] > 20 * highest[0] or highest[-1] > 1e12 * max(1.0, float(np.nan_to_num(outer[i])))
+
+        return sorted(int(i) for i in suspects if is_pole(i))
+
+    @staticmethod
+    def _clear_range(values: np.ndarray) -> tuple[float, float]:
+        """有无穷点时，去掉两头极端值后看得清的坐标范围。"""
+        values = values[np.isfinite(values)]
+        lo, hi = np.percentile(values, [3, 97])
+        margin = (hi - lo) / 2 or 1.0
+        return max(lo - margin, float(values.min()) - margin / 10), min(hi + margin, float(values.max()) + margin / 10)
+
+    @staticmethod
+    def _split_poles(func, x: np.ndarray, y: np.ndarray):
+        """在无穷点处断开曲线，并给出看得清的纵轴范围。
+
+        返回 (x, y, 纵轴范围)，没有这种点时原样返回，范围为 None。
+        """
+        poles = MathPlotterCore._find_poles(func, x, y)
+        if not poles:
+            return x, y, None
+        cuts = np.array(poles) + 1
+        return np.insert(x, cuts, x[cuts]), np.insert(y, cuts, np.nan), MathPlotterCore._clear_range(y)
+
+    @staticmethod
+    def _clip_surface(func, xs: np.ndarray, ys: np.ndarray, z: np.ndarray) -> np.ndarray:
+        """曲面有趋于无穷的地方时，去掉过高过低的部分，免得其余部分被压成平面。"""
+        size = np.where(np.isfinite(z), np.abs(z), 0)
+        row, col = np.unravel_index(int(np.argmax(size)), size.shape)
+        x_step, y_step, x0, y0 = xs[1] - xs[0], ys[1] - ys[0], xs[col], ys[row]
+        highest = [float(size[row, col])]
+        for _ in range(3):
+            gx, gy = np.meshgrid(x0 + np.linspace(-x_step, x_step, 42), y0 + np.linspace(-y_step, y_step, 42))
+            fine = np.abs(MathPlotterCore._eval_real_array(func(gx, gy), gx.shape))
+            fine[~np.isfinite(fine)] = 0
+            at = np.unravel_index(int(np.argmax(fine)), fine.shape)
+            highest.append(float(fine[at]))
+            x0, y0, x_step, y_step = gx[at], gy[at], x_step / 20, y_step / 20
+        if highest[-1] <= 20 * highest[1]:
+            return z
+        lo, hi = MathPlotterCore._clear_range(z)
+        return np.where((z >= lo) & (z <= hi), z, np.nan)
+
+    @staticmethod
+    def _apply_limits(ax, series) -> None:
+        """series 为 [(纵坐标, _split_poles 给出的范围)]。有曲线趋于无穷时，纵轴只取看得清的范围。"""
+        if not any(limits for _, limits in series):
+            return
+        bounds = [limits or (float(np.nanmin(ys)), float(np.nanmax(ys))) for ys, limits in series]
+        lo, hi = min(b[0] for b in bounds), max(b[1] for b in bounds)
+        pad = (hi - lo) * 0.04 or 1.0
+        ax.set_ylim(lo - pad, hi + pad)
+
+    @staticmethod
+    def _keep_shape(ax) -> None:
+        """两轴范围相差不大时用相同刻度，圆才不会画成椭圆；相差很大（如 t 和 t**2）时照常铺满。"""
+        (x0, x1), (y0, y1) = ax.get_xlim(), ax.get_ylim()
+        if y1 > y0 and 0.25 <= (x1 - x0) / (y1 - y0) <= 4:
+            ax.set_aspect("equal")
+
+    @staticmethod
+    def _mask_jumps(values: np.ndarray) -> np.ndarray:
+        """隐式方程里两侧越靠近越大、却变了号的地方是无穷点而不是解，挖掉以免画出假的线。"""
+        values = values.copy()
+        size, bad = np.abs(values), np.zeros(values.shape, dtype=bool)
+        for axis in (0, 1):
+            v, a, b = np.moveaxis(values, axis, 0), np.moveaxis(size, axis, 0), np.moveaxis(bad, axis, 0)
+            jump = (v[1:-2] * v[2:-1] < 0) & (a[1:-2] > a[:-3]) & (a[2:-1] > a[3:])
+            b[1:-2] |= jump
+            b[2:-1] |= jump
+        values[bad] = np.nan
+        return values
 
     @staticmethod
     def _try_parse_range(range_str: str) -> tuple[float, float] | None:
@@ -467,12 +574,14 @@ class MathPlotterCore:
             x_vals, y_vals = self._safe_numpy(f, x_vals)
             if len(x_vals) == 0:
                 return f"❌ 无法计算表达式「{expression}」的函数值，请检查定义域。"
+            x_vals, y_vals, limits = self._split_poles(f, x_vals, y_vals)
 
             lw = self._get_config("line_width", 2.0)
             label_text = self._safe_math_label(expr, prefix="y = ")
             fig, ax = self._make_figure()
             try:
                 ax.plot(x_vals, y_vals, linewidth=lw, color="#2196F3", label=label_text)
+                self._apply_limits(ax, [(y_vals, limits)])
                 self._style_axes(ax)
                 if xlabel:
                     ax.set_xlabel(self._safe_text(xlabel))
@@ -535,16 +644,17 @@ class MathPlotterCore:
                 f = self._expr_to_func(expr)
                 xs, ys = self._safe_numpy(f, x_vals)
                 if len(xs) > 0:
-                    series.append((expr, xs, ys))
+                    series.append((expr, *self._split_poles(f, xs, ys)))
 
             if not series:
                 return "❌ 所有表达式在指定范围内均无有效值，请检查定义域。"
 
             fig, ax = self._make_figure()
             try:
-                for i, (expr, xs, ys) in enumerate(series):
+                for i, (expr, xs, ys, _) in enumerate(series):
                     ax.plot(xs, ys, linewidth=lw, color=colors[i % len(colors)],
                             label=self._safe_math_label(expr, prefix="y = "))
+                self._apply_limits(ax, [(ys, limits) for _, _, ys, limits in series])
                 self._style_axes(ax)
                 if xlabel:
                     ax.set_xlabel(self._safe_text(xlabel))
@@ -614,12 +724,14 @@ class MathPlotterCore:
             if z_min > 0 or z_max < 0:
                 return f"❌ 隐式方程「{equation} = 0」在范围 x[{x_min}, {x_max}]、y[{y_min}, {y_max}] 内没有解曲线。"
 
+            Z = self._mask_jumps(Z)
             lw = self._get_config("line_width", 2.0)
             fig, ax = self._make_figure()
             try:
                 ax.contour(X, Y, Z, levels=[0], colors="#2196F3", linewidths=lw)
                 if z_max > z_min:
                     ax.contour(X, Y, Z, levels=10, colors="gray", linewidths=0.3, alpha=0.5)
+                self._keep_shape(ax)
                 self._style_axes(ax)
                 if xlabel:
                     ax.set_xlabel(self._safe_text(xlabel))
@@ -731,6 +843,7 @@ class MathPlotterCore:
 
             if np.all(np.isnan(Z)):
                 return f"❌ 表达式「{expression}」在整个区域内均无有效值，请检查定义域。"
+            Z = self._clip_surface(f, xs, ys, Z)
 
             latex_expr = latex(expr)
             dpi = self._get_config("plot_dpi", 120)
@@ -797,6 +910,12 @@ class MathPlotterCore:
             if not np.any(np.isfinite(r_vals)):
                 return f"❌ 表达式「{expression}」在指定范围内无有效值。"
 
+            theta_vals, r_vals, limits = self._split_poles(f, theta_vals, r_vals)
+            r_max = float(np.nanmax(np.abs(limits if limits else r_vals)))
+            # r 为负表示反方向的点，matplotlib 会把它画到圆心以外的负刻度上，玫瑰线等会变形
+            theta_vals = np.where(r_vals < 0, theta_vals + np.pi, theta_vals)
+            r_vals = np.abs(r_vals)
+
             dpi = self._get_config("plot_dpi", 120)
             lw = self._get_config("line_width", 2.0)
             label_text = self._safe_math_label(expr, prefix="r = ")
@@ -804,6 +923,7 @@ class MathPlotterCore:
             try:
                 ax = fig.add_subplot(111, projection="polar")
                 ax.plot(theta_vals, r_vals, linewidth=lw, color="#E91E63", label=label_text)
+                ax.set_ylim(0, r_max * 1.05 or 1.0)
                 ax.legend(fontsize=11, loc="upper right")
                 ax.grid(True, alpha=0.3, linestyle="--")
                 if xlabel:
@@ -865,6 +985,12 @@ class MathPlotterCore:
             x_vals[~mask], y_vals[~mask] = np.nan, np.nan
             if not np.any(mask):
                 return "❌ 参数方程在指定范围内无有效值。"
+            x_poles = self._find_poles(fx, t_vals, x_vals)
+            y_poles = self._find_poles(fy, t_vals, y_vals)
+            x_limits = self._clear_range(x_vals) if x_poles else None
+            y_limits = self._clear_range(y_vals) if y_poles else None
+            cuts = np.array(sorted({*x_poles, *y_poles}), dtype=int) + 1
+            x_vals, y_vals = np.insert(x_vals, cuts, np.nan), np.insert(y_vals, cuts, np.nan)
 
             lw = self._get_config("line_width", 2.0)
             tex_x, tex_y = latex(expr_x), latex(expr_y)
@@ -877,6 +1003,11 @@ class MathPlotterCore:
             fig, ax = self._make_figure()
             try:
                 ax.plot(x_vals, y_vals, linewidth=lw, color="#9C27B0", label=param_label)
+                if x_limits:
+                    ax.set_xlim(*x_limits)
+                if y_limits:
+                    ax.set_ylim(*y_limits)
+                self._keep_shape(ax)
                 self._style_axes(ax)
                 if xlabel:
                     ax.set_xlabel(self._safe_text(xlabel))
@@ -1034,18 +1165,22 @@ class MathPlotterCore:
             U[~mask], V[~mask] = 0.0, 0.0
             mag = np.hypot(U, V)
             mag[~np.isfinite(mag)] = 0.0
-            mag_max = float(np.nanmax(mag))
+            mag_max = top = float(np.nanmax(mag))
+            # 有奇点的场（如点电荷）个别值极大，按最大值缩放会让其余箭头看不见，改为封顶
+            usual = float(np.percentile(mag[mag > 0], 75)) if mag_max > 0 else 0.0
+            if usual > 0 and mag_max > 8 * usual:
+                top = usual
             if mag_max > 0:
-                U = U / mag_max
-                V = V / mag_max
+                length = np.maximum(mag, top)
+                U, V = U / length, V / length
+            norm = plt.Normalize(vmin=0, vmax=top or 1)
 
             fig, ax = self._make_figure()
             try:
-                ax.quiver(Xm, Ym, U, V, mag, cmap="plasma", scale=30, width=0.003,
+                ax.quiver(Xm, Ym, U, V, mag, cmap="plasma", norm=norm, scale=30, width=0.003,
                           alpha=0.85, pivot="mid")
-                fig.colorbar(plt.cm.ScalarMappable(
-                    norm=plt.Normalize(vmin=0, vmax=mag_max or 1),
-                    cmap="plasma"), ax=ax, label="|F|")
+                fig.colorbar(plt.cm.ScalarMappable(norm=norm, cmap="plasma"), ax=ax, label="|F|",
+                             extend="max" if top < mag_max else "neither")
                 self._style_axes(ax)
                 if xlabel:
                     ax.set_xlabel(self._safe_text(xlabel))
@@ -1131,9 +1266,10 @@ class MathPlotterCore:
                     f = lambdify((sym_x, y_sym), expr, "numpy")
                     try:
                         Z = self._eval_real_array(f(X, Y), X.shape)
+                        if np.all(np.isnan(Z)):
+                            continue
+                        Z = self._clip_surface(f, xs, ys, Z)
                     except Exception:
-                        continue
-                    if np.all(np.isnan(Z)):
                         continue
                     ax.plot_surface(X, Y, Z, color=colors[i % len(colors)],
                                     alpha=0.6 if i > 0 else 0.85,
@@ -1148,7 +1284,7 @@ class MathPlotterCore:
                 ax.set_ylabel(self._safe_text(ylabel or "y"), fontsize=10)
                 ax.set_zlabel(self._safe_text(zlabel or "z"), fontsize=10)
                 ax.set_title(self._safe_text(title), fontsize=14)
-                ax.legend(fontsize=9)
+                ax.legend(fontsize=9, loc="upper right")
 
                 filename = f"plot_{uuid.uuid4().hex[:8]}.png"
                 filepath = os.path.join(self.plots_dir, filename)
@@ -1237,7 +1373,7 @@ class MathPlotterCore:
                         vmin, vmax = float(np.nanmin(V_slice)), float(np.nanmax(V_slice))
                         if vmin > 0 or vmax < 0:
                             continue
-                        ax.contour(X2d, Y2d, V_slice, levels=[0], colors="#2196F3",
+                        ax.contour(X2d, Y2d, self._mask_jumps(V_slice), levels=[0], colors="#2196F3",
                                    linewidths=0.6, alpha=0.5, zdir="z", offset=z_val)
                         drawn += 1
                     except Exception:
@@ -1245,6 +1381,11 @@ class MathPlotterCore:
 
                 if drawn == 0:
                     return f"❌ 隐式曲面「{equation} = 0」在指定范围内没有解曲面。"
+                # 等高线会把方程的值也算进 z 轴范围，这里改回要画的范围
+                ax.set(xlim=(x_min, x_max), ylim=(y_min, y_max), zlim=(z_min, z_max))
+                spans = (x_max - x_min, y_max - y_min, z_max - z_min)
+                if max(spans) <= 2 * min(spans):
+                    ax.set_box_aspect(spans)
 
                 ax.set_xlabel(self._safe_text(xlabel or "x"), fontsize=10)
                 ax.set_ylabel(self._safe_text(ylabel or "y"), fontsize=10)

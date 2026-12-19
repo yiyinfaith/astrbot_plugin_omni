@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import re
 from datetime import datetime
 from typing import Any
@@ -15,7 +16,6 @@ from .common import ASSET_DIR
 
 IP_APIS = [
     {"name": "ip-api.com", "url": "http://ip-api.com/json/{}?fields=66846719", "type": "primary"},
-    {"name": "snappytree镜像", "url": "https://is.snappytree.com/api/ipapi/{}", "type": "primary"},
     {"name": "ipapi.co备用", "url": "https://ipapi.co/{}/json/", "type": "backup"},
 ]
 WHOIS_APIS = [
@@ -55,6 +55,27 @@ def first_arg(message: str, command: str) -> str:
     return match.group(1) if match else ""
 
 
+def clean_host(text: str) -> str:
+    """从用户输入里取出 IP 或域名，网址、端口和路径都去掉。"""
+    text = (text or "").strip()
+    try:
+        return str(ipaddress.ip_address(text.strip("[]")))
+    except ValueError:
+        pass
+    try:
+        return parse.urlsplit(text if "://" in text else f"//{text}").hostname or text
+    except ValueError:
+        return text
+
+
+# ip-api.com 明确说查不了的原因，换别的接口也一样，直接告诉用户
+IP_FAIL_REASONS = {
+    "private range": "这是内网地址，没有归属地信息",
+    "reserved range": "这是保留地址，没有归属地信息",
+    "invalid query": "地址不正确，或者域名没有解析记录",
+}
+
+
 async def _get(url: str):
     async with httpx.AsyncClient(
         headers=HEADERS,
@@ -67,9 +88,13 @@ async def _get(url: str):
 
 async def fetch_ip_info(ip: str) -> str:
     """查询 IP、IPv6 或域名的地理位置与网络类型。"""
-    ip = (ip or "").strip()
+    ip = clean_host(ip)
     if not ip:
         return "❌ 请输入需要查询的 IP 地址、IPv6 地址或域名。"
+    try:
+        ip = ip.encode("idna").decode("ascii")  # 中文域名要转成 xn-- 形式接口才认
+    except UnicodeError:
+        pass
     for api in IP_APIS:
         try:
             response = await _get(api["url"].format(parse.quote(ip, safe=".:")))
@@ -82,6 +107,9 @@ async def fetch_ip_info(ip: str) -> str:
                 continue
             if api["type"] == "primary":
                 if data.get("status") == "fail":
+                    reason = IP_FAIL_REASONS.get(str(data.get("message") or ""))
+                    if reason:
+                        return f"❌ 无法查询 {ip}：{reason}"
                     continue
                 if data.get("status") == "success" or ("status" not in data and "query" in data):
                     return format_primary_res(data)
@@ -115,7 +143,7 @@ def _get_backup_data(data: Any) -> dict[str, Any] | None:
 
 async def fetch_whois_info(domain: str) -> str:
     """使用主用、备用接口查询域名 WHOIS 信息。"""
-    domain = (domain or "").strip()
+    domain = clean_host(domain)
     if not domain:
         return "❌ 请输入需要查询的域名。"
     encoded = parse.quote(domain, safe=".-_")
@@ -152,7 +180,7 @@ def _format_coords(lat_raw: Any, lon_raw: Any) -> str:
 
 
 def format_primary_res(data: dict) -> str:
-    """格式化主接口（ip-api.com / 镜像）返回的数据"""
+    """格式化主接口（ip-api.com）返回的数据"""
 
     ip_tags = []
 

@@ -17,6 +17,8 @@ from astrbot.api import AstrBotConfig, logger
 
 from astrbot.api.event import AstrMessageEvent, MessageEventResult
 
+from astrbot.api.provider import ProviderRequest
+
 from astrbot.api.star import Context, Star
 
 from astrbot.api.message_components import At, File, Image, Node, Nodes, Plain, Record, Reply, Video
@@ -966,6 +968,21 @@ class LLMExecutorCore:
         result_images = []
         result_image_components = []
         results_to_send = []
+        llm_requests = []
+
+        def collect(result: Any) -> None:
+            if isinstance(result, ProviderRequest):
+                # 指令想让模型接着回答，这不是能发出去的消息，把提示词交给当前模型
+                llm_requests.append('\n\n'.join(p for p in (result.system_prompt, result.prompt) if p))
+                return
+            if not isinstance(result, str) and not getattr(result, 'chain', None):
+                return  # 例如只调用了 stop_event()，没有要发的内容
+            results_to_send.append(result)
+            extracted = self._extract_content_from_result(result)
+            result_texts.extend(extracted['texts'])
+            result_images.extend(extracted['images'])
+            result_image_components.extend(extracted['image_components'])
+
         handler: StarHandlerMetadata = handler_info['handler']
         exec_event = base_event
         try:
@@ -1022,21 +1039,15 @@ class LLMExecutorCore:
                 base_event.message_obj.message_str = stripped_msg
             if exec_event is not base_event and hasattr(exec_event, 'message_obj') and hasattr(exec_event.message_obj, 'message_str'):
                 exec_event.message_obj.message_str = stripped_msg
+            if hasattr(base_event, 'clear_result'):
+                base_event.clear_result()
             async for result in call_handler(exec_event, handler.handler, **parsed_params):
                 current_result = exec_event.get_result() if hasattr(exec_event, 'get_result') else None
                 if current_result is not None:
-                    results_to_send.append(current_result)
-                    extracted = self._extract_content_from_result(current_result)
-                    result_texts.extend(extracted['texts'])
-                    result_images.extend(extracted['images'])
-                    result_image_components.extend(extracted['image_components'])
+                    collect(current_result)
                     exec_event.clear_result()
                 elif result is not None:
-                    results_to_send.append(result)
-                    extracted = self._extract_content_from_result(result)
-                    result_texts.extend(extracted['texts'])
-                    result_images.extend(extracted['images'])
-                    result_image_components.extend(extracted['image_components'])
+                    collect(result)
             total_text_length = sum((len(text) for text in result_texts))
             platform_name = exec_event.get_platform_name()
             prepared_results = self._prepare_results_for_platform(results_to_send, platform_name)
@@ -1085,6 +1096,8 @@ class LLMExecutorCore:
                     response['result'] = f'指令返回了 {len(result_images)} 张图片'
             if not result_texts and (not result_images):
                 response['result'] = '指令执行完成（无输出内容）'
+            if llm_requests:
+                response['next_step'] = '这条指令需要你继续完成：按下面的提示回答用户。\n\n' + '\n\n'.join(llm_requests)
             response['executed_as'] = 'bot' if as_bot else 'user'
             if send_errors:
                 response['send_warning'] = '; '.join(send_errors)

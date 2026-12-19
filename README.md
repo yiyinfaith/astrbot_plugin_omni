@@ -15,7 +15,7 @@
 | 点阵字 | `/点阵字 <内容> <填充字>` | 如 `/点阵字 你好 好` |
 | 今日人品 | `/今日人品` | 每人每天固定 |
 | 浅草寺抽签 | `/抽签`、`/转运`、`/解签` | 每天一签，转运次数可配置；解签需要对话模型 |
-| 卢恩占卜 | `/卢恩占卜 单符\|三符\|五符\|九符\|符文表 [问题]` | 抽符后交给 LLM 解读 |
+| 塔罗牌 | `/塔罗牌 [问题]`、`/塔罗牌 单张 [问题]` | 默认抽三张，看过去、现在、未来；先发牌面图，再由对话模型结合问题解读。不写问题时看近期运势 |
 | 梗图猜词 | `/梗图`、`/答案 <答案>` | 只发 `/答案` 查看正确答案；需要柠柚 API Key |
 | 随机图片 | `/随机图片 [标签]` | 来自 Safebooru；不带标签完全随机，标签支持中文 |
 | 图片标签识别 | `/tag` | 带图、引用图片，或发指令后再发图 |
@@ -91,7 +91,6 @@ QQ 资料卡片（`/盒`）、上传群相册和「@ 工具」已移到[社交�
 各功能参考以下插件的思路，感谢原作者：
 [meanig](https://github.com/ttq7/meanig)、
 [primermath](https://github.com/tenno1174/astrbot_plugin_primermath)、
-[runes](https://github.com/yuweitk/astrbot_plugin_runes)、
 [gengtu](https://github.com/ningyou8023/astrbot_plugin_gengtu)、
 [ipquery](https://github.com/TianLang-Hacker/astrbot_plugin_ipquery)、
 [markdown2img](https://github.com/t0saki/astrbot_plugin_markdown2img)、
@@ -111,5 +110,7 @@ QQ 资料卡片（`/盒`）、上传群相册和「@ 工具」已移到[社交�
 [AtTool](https://github.com/nuomicici/astrbot_plugin_AtTool)、
 [restart](https://github.com/Zhalstar/astrbot_plugin_restart)、
 [status-pro](https://github.com/tinkerbellqwq/astrbot_plugin_status-pro)
+
+塔罗牌图来自维基共享资源的 [1909 年韦特塔罗原版扫描](https://commons.wikimedia.org/wiki/Category:Rider-Waite_tarot_deck_(Roses_%26_Lilies))，已进入公有领域。
 
 遵守本仓库许可证及各上游服务的使用要求。

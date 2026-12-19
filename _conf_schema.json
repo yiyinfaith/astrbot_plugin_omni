@@ -144,18 +144,18 @@
       }
     }
   },
-  "runes": {
-    "description": "卢恩占卜",
+  "tarot": {
+    "description": "塔罗牌",
     "type": "object",
     "items": {
       "enable": {
         "description": "启用",
         "type": "bool",
         "default": true,
-        "hint": "`/卢恩占卜`，解读需要已配置对话模型"
+        "hint": "`/塔罗牌 [单张] [问题]`，解读需要已配置对话模型"
       },
       "interpretation_depth": {
-        "description": "解释深度",
+        "description": "解读详细程度",
         "type": "string",
         "options": [
           "简洁",
@@ -163,12 +163,6 @@
           "深度"
         ],
         "default": "详细"
-      },
-      "include_history": {
-        "description": "包含历史解读",
-        "type": "bool",
-        "default": true,
-        "hint": "是否在解读中包含符文的历史背景"
       }
     }
   },

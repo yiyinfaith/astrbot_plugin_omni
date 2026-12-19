@@ -148,7 +148,7 @@ def dot_font_path() -> str:
         candidate = Path("C:/Windows/Fonts") / name
         if candidate.exists():
             return str(candidate)
-    return str(PLUGIN_DIR / "fonts" / "BGTXT.ttf")
+    return str(PLUGIN_DIR / "fonts" / "SYST.otf")
 
 
 def dot_matrix(text: str, fill: str, size: int = 16, max_chars: int = 8) -> str:

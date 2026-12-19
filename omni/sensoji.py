@@ -147,7 +147,7 @@ def render_fortune(data: dict, font_dir: Path, output_dir: Path) -> str:
     title_font = ImageFont.truetype(str(font_dir / "FZSTK.ttf"), 84)
     sx_content_font = ImageFont.truetype(str(font_dir / "SSQFT.ttf"), 66)
     s_content_font = ImageFont.truetype(str(font_dir / "SYST.otf"), 42)
-    h_content_font = ImageFont.truetype(str(font_dir / "BGTXT.ttf"), 38)
+    h_content_font = ImageFont.truetype(str(font_dir / "SYST.otf"), 38)
     stamp_font = ImageFont.truetype(str(font_dir / "STLITI.ttf"), 46)
 
     def smart_segment(text: str) -> list:
@@ -181,7 +181,8 @@ def render_fortune(data: dict, font_dir: Path, output_dir: Path) -> str:
         current_width = 0.0
         for char in text_seg:
             char_width = _char_width(char)
-            if current_line and current_width + char_width > available_width:
+            # 句号、逗号等不放在行首，留在上一行末尾
+            if current_line and current_width + char_width > available_width and char not in "，。、；：！？”’）》」』":
                 lines.append("".join(current_line))
                 current_line = [char]
                 current_width = char_width
@@ -285,7 +286,13 @@ def render_fortune(data: dict, font_dir: Path, output_dir: Path) -> str:
         if seg_data["type"] == "horizontal":
             y_pos += 30
             for line in seg_data["content"]:
-                draw.text((left_margin, y_pos), line, fill=colors["text"], font=h_content_font)
+                x = left_margin
+                if line.startswith("◆"):  # 字体里没有这个符号，直接画出来
+                    left, top, _, bottom = h_content_font.getbbox("解")
+                    cx, cy, r = x + left + 14, y_pos + (top + bottom) / 2, 11
+                    draw.polygon([(cx - r, cy), (cx, cy - r), (cx + r, cy), (cx, cy + r)], fill=colors["text"])
+                    x, line = x + 38, line[1:]
+                draw.text((x, y_pos), line, fill=colors["text"], font=h_content_font)
                 y_pos += seg_data["line_height"]
             y_pos += 50
         elif seg_data["type"] == "vertical":
@@ -367,7 +374,7 @@ def render_fortune(data: dict, font_dir: Path, output_dir: Path) -> str:
     # 保存文件
     output_dir.mkdir(parents=True, exist_ok=True)
     output_path = output_dir / f"sign_{int(time.time())}_{uuid.uuid4().hex[:6]}.png"
-    img.save(output_path, quality=95, optimize=True)
+    img.save(output_path)  # 不开 optimize：画面一样，却要多花好几秒
 
     return str(output_path.resolve())
 

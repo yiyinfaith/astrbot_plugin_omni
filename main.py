@@ -27,10 +27,10 @@ from .omni import (
     qrcode_tool,
     restart,
     rewind,
-    runes,
     simple,
     status,
     tagger,
+    tarot,
     translation,
     weather,
     zanwo,
@@ -73,7 +73,7 @@ FEATURE_TOOLS = {
 HANDLER_FEATURES = {
     "left_brain": "left_brain", "history_today": "history_today", "dot_matrix": "dot_matrix",
     "look_leg": "look_leg", "emoji_mix": "emoji_mix", "jrrp": "jrrp", "sensoji_draw": "sensoji", "sensoji_change": "sensoji",
-    "sensoji_explain": "sensoji", "runes_divination": "runes", "gengtu_question": "gengtu",
+    "sensoji_explain": "sensoji", "tarot_reading": "tarot", "gengtu_question": "gengtu",
     "gengtu_answer": "gengtu", "random_image": "safebooru", "tag": "tagger", "qrcode": "qrcode",
     "weather_cmd": "weather", "translate_cmd": "translation", "ip_query": "ipquery", "whois_query": "ipquery",
     "like_me": "zanwo", "subscribe_like": "zanwo",
@@ -739,31 +739,18 @@ class OmniPlugin(Star):
         async for result in self._sensoji_explain(event):
             yield result
 
-    # ------------------------------------------------------------ 卢恩占卜
+    # ------------------------------------------------------------ 塔罗牌
 
-    @filter.command("卢恩占卜")
-    async def runes_divination(self, event: AstrMessageEvent):
-        """卢恩占卜 [单符/三符/五符/九符/符文表] [问题]"""
-        if not self._on("runes"):
+    @filter.command("塔罗牌")
+    async def tarot_reading(self, event: AstrMessageEvent):
+        """塔罗牌 [单张] [问题]，默认抽三张看过去、现在、未来"""
+        if not self._on("tarot"):
             return
-        args = command_rest(event).split(maxsplit=1)
-        method = args[0].lower() if args else ""
-        question = args[1].strip() if len(args) > 1 else "我想知道关于未来的指引"
-        if not method:
-            yield event.plain_result(runes.USAGE)
-            return
-        if method == "符文表":
-            prompt, system = runes.table_request()
-            yield event.request_llm(prompt=prompt, system_prompt=system)
-            return
-        if method not in runes.METHODS:
-            yield event.plain_result(runes.INVALID)
-            return
-        cfg = self._cfg("runes")
-        display, prompt, system = runes.divine(
-            method, question, str(cfg.get("interpretation_depth", "详细")), bool(cfg.get("include_history", True))
-        )
-        yield event.plain_result(display)
+        spread, question = tarot.parse(command_rest(event))
+        drawn = tarot.draw(spread)
+        path = await asyncio.to_thread(tarot.render, drawn, self.temp.new_path(".jpg", "tarot"))
+        yield event.image_result(path)
+        prompt, system = tarot.prompts(question, drawn, str(self._cfg("tarot").get("interpretation_depth", "详细")))
         yield event.request_llm(prompt=prompt, system_prompt=system)
 
     # ------------------------------------------------------------ 梗图猜词

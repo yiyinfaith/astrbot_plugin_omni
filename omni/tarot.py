@@ -41,9 +41,9 @@ class Drawn(NamedTuple):
 
 def parse(text: str) -> tuple[str, str]:
     """把指令后的内容拆成 (牌阵, 问题)。不写牌阵时抽三张，不写问题时看近期运势。"""
-    first, _, rest = text.strip().partition(" ")
+    first, *rest = text.split(maxsplit=1) or [""]
     if first in SPREADS:
-        return first, rest.strip() or DEFAULT_QUESTION
+        return first, "".join(rest).strip() or DEFAULT_QUESTION
     return "三张", text.strip() or DEFAULT_QUESTION
 
 

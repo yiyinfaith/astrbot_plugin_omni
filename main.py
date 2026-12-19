@@ -879,11 +879,11 @@ class OmniPlugin(Star):
         yield event.plain_result(f"{event.get_sender_name()}，请在{seconds}秒内发送一张图片，我将识别图像标签喵~")
 
     async def _tag_waiting(self, event: AstrMessageEvent):
-        state = self.tag_waiter.state(event)
-        if state == "none" or not self._on("tagger"):
-            return
         images = message_images(event)
         if not images:
+            return
+        state = self.tag_waiter.state(event)  # 会清掉过期状态，所以先确认有图
+        if state == "none" or not self._on("tagger"):
             return
         if state == "expired":
             yield event.plain_result("❌ 超时了，请重新发送 /tag")
@@ -931,11 +931,11 @@ class OmniPlugin(Star):
         yield event.plain_result(qrcode_tool.WAIT_TEXT.format(seconds=seconds))
 
     async def _qr_waiting(self, event: AstrMessageEvent):
-        state = self.qr_waiter.state(event)
-        if state == "none" or not self._on("qrcode"):
-            return
         images = message_images(event)
         if not images:
+            return
+        state = self.qr_waiter.state(event)
+        if state == "none" or not self._on("qrcode"):
             return
         if state == "expired":
             yield event.plain_result("❌ 超时了，请重新发送 /二维码")

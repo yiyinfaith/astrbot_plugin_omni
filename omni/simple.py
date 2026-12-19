@@ -80,16 +80,20 @@ def _check_value(val):
 def _safe_pow(left, right):
     if isinstance(right, complex) or isinstance(left, complex):
         raise ValueError("不支持复数运算")
-    if abs(right) > 1000:
+    whole = isinstance(left, int) or (isinstance(left, Fraction) and left.denominator == 1)
+    if abs(right) > (1000 if whole else 10**9):
         raise ValueError("指数太大")
     if _pow_digits(left, right) > MAX_DIGITS:
         if isinstance(left, Fraction) and left.denominator == 1:
             raise ValueError("结果太大")
         # 1.0001**1000 这类小数的精确分数很长但结果不大，改用浮点数计算
         try:
-            return operator.pow(float(left), float(right))
+            result = _check_value(operator.pow(float(left), float(right)))
         except OverflowError:
             raise ValueError("结果太大") from None
+        if result == 0 and left != 0:
+            raise ValueError("结果太接近 0")
+        return result
     if isinstance(right, Fraction) and right.denominator != 1:
         left, right = float(left), float(right)
     return _check_value(operator.pow(left, right))

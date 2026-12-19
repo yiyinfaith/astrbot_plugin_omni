@@ -50,11 +50,6 @@ IP_USAGE = (
 WHOIS_USAGE = "❌ 请提供需要查询的域名信息。\n\n用法：/查域名 <域名>\n例如：/查域名 github.com"
 
 
-def first_arg(message: str, command: str) -> str:
-    match = re.search(rf"^{re.escape(command)}\s+(\S+)", message.strip(), re.IGNORECASE)
-    return match.group(1) if match else ""
-
-
 def clean_host(text: str) -> str:
     """从用户输入里取出 IP 或域名，网址、端口和路径都去掉。"""
     text = (text or "").strip()
@@ -66,6 +61,14 @@ def clean_host(text: str) -> str:
         return parse.urlsplit(text if "://" in text else f"//{text}").hostname or text
     except ValueError:
         return text
+
+
+def _to_ascii(host: str) -> str:
+    """中文域名要转成 xn-- 形式接口才认。"""
+    try:
+        return host.encode("idna").decode("ascii")
+    except UnicodeError:
+        return host
 
 
 # ip-api.com 明确说查不了的原因，换别的接口也一样，直接告诉用户
@@ -91,10 +94,7 @@ async def fetch_ip_info(ip: str) -> str:
     ip = clean_host(ip)
     if not ip:
         return "❌ 请输入需要查询的 IP 地址、IPv6 地址或域名。"
-    try:
-        ip = ip.encode("idna").decode("ascii")  # 中文域名要转成 xn-- 形式接口才认
-    except UnicodeError:
-        pass
+    ip = _to_ascii(ip)
     for api in IP_APIS:
         try:
             response = await _get(api["url"].format(parse.quote(ip, safe=".:")))
@@ -136,6 +136,8 @@ def _get_backup_data(data: Any) -> dict[str, Any] | None:
     payload = data.get("data")
     if not isinstance(payload, dict):
         return None
+    if isinstance(payload.get("data"), dict):  # 真正的字段在再里面一层
+        payload = {**payload, **payload["data"]}
     if "domain_status" not in payload and "domain_status" in data:
         payload = {**payload, "domain_status": data["domain_status"]}
     return payload
@@ -146,7 +148,12 @@ async def fetch_whois_info(domain: str) -> str:
     domain = clean_host(domain)
     if not domain:
         return "❌ 请输入需要查询的域名。"
-    encoded = parse.quote(domain, safe=".-_")
+    try:
+        ipaddress.ip_address(domain)
+        return f"❌ {domain} 是 IP 地址，没有域名注册信息，请用 /查IP 查询。"
+    except ValueError:
+        pass
+    encoded = parse.quote(_to_ascii(domain), safe=".-_")
     for api in WHOIS_APIS:
         try:
             response = await _get(api["url"].format(encoded))
@@ -225,7 +232,6 @@ def format_backup_res(data: dict) -> str:
         f"归属地: {data.get('country_name')} - {data.get('region')} - {data.get('city')}\n"
         f"国家/地区代码: {data.get('country_code')}\n"
         f"大陆: {data.get('continent_code')}\n"
-        f"运营商: {data.get('isp')}\n"
         f"时区: {data.get('timezone')}\n"
         f"组织: {data.get('org')}\n"
         f"AS号: {data.get('asn')}\n"
@@ -298,7 +304,7 @@ def _format_date(value: Any) -> str:
 
 def _format_status(value: Any) -> str:
     def translate(status: Any) -> str:
-        displayed = _display(status)
+        displayed = re.sub(r"\s+\(?https?://.*", "", _display(status))  # 备用接口会在状态后面带上说明网址
         return STATUS_MAP.get(displayed, displayed)
 
     if isinstance(value, (list, tuple)):

@@ -13,7 +13,8 @@ from astrbot.api import logger
 from .common import SKIP_SHIKI
 from .url_guard import inline_image
 
-MD_PATTERN = re.compile(r"(<md>.*?</md>)", re.DOTALL)
+# 回复被截断或模型漏写 </md> 时，单独占一行的 <md> 一直算到结尾
+MD_PATTERN = re.compile(r"(<md>.*?</md>|^[ \t]*<md>[ \t]*\n(?!.*</md>).+\Z)", re.DOTALL | re.MULTILINE)
 # 公式先原样保护起来，避免 Markdown 把 * 当成斜体、把 \\ 和 \{ 里的反斜杠吃掉
 # 美元金额不能当成公式：转义的 \$ 不算；「$5，共$10」这种以数字开头的，中间不能有中文，后面不能紧跟数字；
 # 「$ x^2 $」这种带空格的写法，要含有公式符号才算
@@ -172,8 +173,8 @@ def split_markdown(text: str) -> list[tuple[str, str]]:
     """把文本拆成 [("text", ...), ("md", ...)]，没有 <md> 标签时原样返回一个文本段。"""
     parts = []
     for part in MD_PATTERN.split(text):
-        if part.startswith("<md>") and part.endswith("</md>"):
-            content = part[4:-5].strip()
+        if MD_PATTERN.fullmatch(part):
+            content = part.strip().removeprefix("<md>").removesuffix("</md>").strip()
             if content:
                 parts.append(("md", content))
         elif part.strip():

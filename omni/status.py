@@ -6,6 +6,7 @@ import asyncio
 import base64
 import io
 import math
+import os
 import platform
 import random
 import re
@@ -273,15 +274,16 @@ def _sample_static_metrics(
     total_disk = 0
     used_disk = 0
     seen_devices: set[str] = set()
-    for part in psutil.disk_partitions(all=False):
-        if part.device and part.device in seen_devices:
+    mounts = [(part.device, part.mountpoint) for part in psutil.disk_partitions(all=False)]
+    for device, mountpoint in mounts or [("", os.path.abspath(os.sep))]:  # 有的容器里列不出分区
+        if device and device in seen_devices:
             continue
         try:
-            usage = psutil.disk_usage(part.mountpoint)
+            usage = psutil.disk_usage(mountpoint)
         except OSError:
             continue
-        if part.device:
-            seen_devices.add(part.device)
+        if device:
+            seen_devices.add(device)
         total_disk += usage.total
         used_disk += usage.used
     disk_total = total_disk / gib

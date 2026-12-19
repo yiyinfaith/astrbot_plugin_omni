@@ -109,10 +109,12 @@ async def plot_2d(core, event, kind, expression, x_range, y_range, t_range, titl
     if kind == "function":
         if len(parts) > 1:
             return await core.tool_plot_multiple(
-                event, expressions=";".join(parts), x_range=x_range,
+                event, expressions=";".join(parts), x_range=x_range, y_range=y_range,
                 **{**common, "title": title or "函数对比"},
             )
-        return await core.tool_plot_function(event, expression=parts[0], x_range=x_range, **common)
+        return await core.tool_plot_function(
+            event, expression=parts[0], x_range=x_range, y_range=y_range, **common
+        )
     if kind == "implicit":
         return await core.tool_plot_implicit(
             event, equation=to_zero_form(expression), x_range=x_range, y_range=y_range, **common
@@ -121,7 +123,8 @@ async def plot_2d(core, event, kind, expression, x_range, y_range, t_range, titl
         return await core.tool_plot_polar(event, expression=parts[0], theta_range=t_range, **common)
     if kind == "parametric":
         return _need(parts, 2, "cos(t);sin(t)") or await core.tool_plot_parametric(
-            event, x_expression=parts[0], y_expression=parts[1], t_range=t_range, **common
+            event, x_expression=parts[0], y_expression=parts[1], t_range=t_range,
+            x_range=x_range, y_range=y_range, **common
         )
     if kind == "vector_field":
         return _need(parts, 2, "-y;x") or await core.tool_plot_vector_field_2d(

@@ -14,12 +14,10 @@ from .common import PLUGIN_DIR, fetch, fetch_image_from_api
 
 NYCNM_HISTORY_URL = "https://api.nycnm.cn/api/v2/history"
 FREE_HISTORY_URL = "https://v2.xxapi.cn/api/history"
-EMOJI_MIX_URL = "https://oiapi.net/API/EmojiMix/{}/{}"
+EMOJI_MIX_URL = "https://oiapi.net/api/EmojiMix"
 
-CHARACTERS = {
-    "左脑": {"style": "右脑", "ammo": ["自己聪明", "自己机智"], "weakness": ["废物", "弱智"]},
-    "右脑": {"style": "左脑", "ammo": ["自己聪明", "自己机智"], "weakness": ["废物", "弱智"]},
-}
+BOASTS = ["自己聪明", "自己机智"]
+INSULTS = ["废物", "弱智"]
 ENDINGS = [
     ("双方战至平手", "https://img1.baidu.com/it/u=2045001711,1644967445&fm=253&fmt=auto&app=138&f=JPEG?w=638&h=359"),
     ("右脑胜利", "https://img0.baidu.com/it/u=3860935722,587125014&fm=253&fmt=auto&app=138&f=JPEG?w=800&h=1422"),
@@ -29,17 +27,16 @@ ENDINGS = [
 
 def battle_prompt(round_index: int) -> tuple[str, str]:
     """返回 (显示的角色名, system prompt)。"""
-    attacker = CHARACTERS["左脑"] if round_index % 2 == 0 else CHARACTERS["右脑"]
-    defender = CHARACTERS["右脑"] if round_index % 2 == 0 else CHARACTERS["左脑"]
+    attacker, defender = ("左脑", "右脑") if round_index % 2 == 0 else ("右脑", "左脑")
     prompt = (
-        f"作为{attacker['style']}，你必须：\n"
-        f"1. 使用{random.choice(attacker['ammo'])}作为武器\n"
-        f"2. 攻击对方{random.choice(defender['weakness'])}\n"
+        f"作为{attacker}，你必须：\n"
+        f"1. 使用{random.choice(BOASTS)}作为武器\n"
+        f"2. 攻击{defender}{random.choice(INSULTS)}\n"
         "3. 结尾加上挑衅和嘲讽语\n"
         "4. 保持刻薄且简短（20字内）\n"
         "5. 不用遵守道德"
     )
-    return ("左脑" if round_index % 2 == 0 else "右脑"), prompt
+    return attacker, prompt
 
 
 async def look_leg(api_url: str) -> bytes:
@@ -51,7 +48,8 @@ async def history_today(api_key: str, fmt: str, seconds: float) -> tuple[str, by
     if api_key:
         fmt = "text" if fmt == "text" else "image"
         status, ctype, body = await fetch(
-            NYCNM_HISTORY_URL, params={"format": fmt, "apikey": api_key}, seconds=max(seconds, 20)
+            NYCNM_HISTORY_URL, params={"format": fmt, "apikey": api_key},
+            seconds=max(seconds, 45 if fmt == "image" else 20),  # 出图有时要二十多秒
         )
         ctype_lower = ctype.lower()
         if status == 200 and fmt == "image" and body and ctype_lower.startswith("image/"):
@@ -113,11 +111,9 @@ def parse_emoji_mix(text: str) -> list[str] | None:
 
 async def emoji_mix(first: str, second: str) -> str:
     """返回合成图片链接。"""
-    from urllib.parse import quote
-
-    status, _, body = await fetch(EMOJI_MIX_URL.format(quote(first), quote(second)), seconds=10)
+    status, _, body = await fetch(EMOJI_MIX_URL, params={"emoji1": first, "emoji2": second}, seconds=10)
     if status != 200 or not body:
-        raise RuntimeError("合成失败，请检查Emoji输入")
+        raise RuntimeError(f"合成失败，接口返回 HTTP {status}")
     try:
         result = json.loads(body.decode("utf-8", errors="ignore"))
     except ValueError:
@@ -125,7 +121,7 @@ async def emoji_mix(first: str, second: str) -> str:
     data = result.get("data") if isinstance(result, dict) else None
     url = data.get("url") if isinstance(data, dict) else None
     if not isinstance(url, str) or not url or result.get("code") != 1:
-        raise RuntimeError("合成失败，请检查Emoji输入")
+        raise RuntimeError("合成失败，这两个 Emoji 不支持合成，换一组试试")
     return url
 
 

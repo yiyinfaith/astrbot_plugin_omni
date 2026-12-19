@@ -344,6 +344,15 @@ class MathPlotterCore:
     # ── 向量绘图辅助方法 ──
 
     @staticmethod
+    def _num(value: float) -> str:
+        """标注用的数字：整数不带 .0，也不出现 0.30000000000000004。"""
+        return f"{value + 0.0:.10g}"
+
+    @classmethod
+    def _pair(cls, x: float, y: float) -> str:
+        return f"({cls._num(x)},{cls._num(y)})"
+
+    @staticmethod
     def _parse_point(s: str):
         """解析 "(x,y)" 或 "x,y" 格式的二维坐标，返回 (x, y)。"""
         s = s.strip().lstrip("(").rstrip(")").strip()
@@ -549,7 +558,7 @@ class MathPlotterCore:
     async def tool_plot_function(
         self, event: AstrMessageEvent,
         expression: str, x_range: str = "", title: str = "",
-        xlabel: str = "", ylabel: str = "",
+        xlabel: str = "", ylabel: str = "", y_range: str = "",
     ) -> MessageEventResult:
         """绘制一元函数 y=f(x) 的图像。支持 sin、cos、tan、exp、log、sqrt、abs、pi 等。
 
@@ -559,6 +568,7 @@ class MathPlotterCore:
             title(string): 图表标题，留空自动生成
             xlabel(string): x 轴标签，留空默认 "x"
             ylabel(string): y 轴标签，留空默认 "y"
+            y_range(string): y 轴显示范围 "min,max"，留空自动
         """
         try:
             raw = self._preprocess_expr(expression)
@@ -582,6 +592,8 @@ class MathPlotterCore:
             try:
                 ax.plot(x_vals, y_vals, linewidth=lw, color="#2196F3", label=label_text)
                 self._apply_limits(ax, [(y_vals, limits)])
+                if shown := self._try_parse_range(y_range):
+                    ax.set_ylim(*shown)
                 self._style_axes(ax)
                 if xlabel:
                     ax.set_xlabel(self._safe_text(xlabel))
@@ -608,7 +620,7 @@ class MathPlotterCore:
     async def tool_plot_multiple(
         self, event: AstrMessageEvent,
         expressions: str, x_range: str = "", title: str = "函数对比",
-        xlabel: str = "", ylabel: str = "",
+        xlabel: str = "", ylabel: str = "", y_range: str = "",
     ) -> MessageEventResult:
         """在同一坐标系中绘制多个函数图像进行对比。
 
@@ -618,6 +630,7 @@ class MathPlotterCore:
             title(string): 图表标题
             xlabel(string): x 轴标签，留空默认 "x"
             ylabel(string): y 轴标签，留空默认 "y"
+            y_range(string): y 轴显示范围 "min,max"，留空自动
         """
         try:
             expr_list = [e.strip() for e in expressions.split(";" if ";" in expressions else ",") if e.strip()]
@@ -655,6 +668,8 @@ class MathPlotterCore:
                     ax.plot(xs, ys, linewidth=lw, color=colors[i % len(colors)],
                             label=self._safe_math_label(expr, prefix="y = "))
                 self._apply_limits(ax, [(ys, limits) for _, _, ys, limits in series])
+                if shown := self._try_parse_range(y_range):
+                    ax.set_ylim(*shown)
                 self._style_axes(ax)
                 if xlabel:
                     ax.set_xlabel(self._safe_text(xlabel))
@@ -948,7 +963,7 @@ class MathPlotterCore:
     async def tool_plot_parametric(
         self, event: AstrMessageEvent,
         x_expression: str, y_expression: str, t_range: str = "", title: str = "",
-        xlabel: str = "", ylabel: str = "",
+        xlabel: str = "", ylabel: str = "", x_range: str = "", y_range: str = "",
     ) -> MessageEventResult:
         """绘制参数方程 x=f(t), y=g(t) 的图像。变量为 t。
 
@@ -1007,6 +1022,10 @@ class MathPlotterCore:
                     ax.set_xlim(*x_limits)
                 if y_limits:
                     ax.set_ylim(*y_limits)
+                if shown := self._try_parse_range(x_range):
+                    ax.set_xlim(*shown)
+                if shown := self._try_parse_range(y_range):
+                    ax.set_ylim(*shown)
                 self._keep_shape(ax)
                 self._style_axes(ax)
                 if xlabel:
@@ -1460,9 +1479,13 @@ class MathPlotterCore:
                 return "❌ 无法计算表达式的函数值，请检查定义域。"
 
             mask = np.isfinite(x_vals) & np.isfinite(y_vals) & np.isfinite(z_vals)
-            x_vals[~mask], y_vals[~mask], z_vals[~mask] = np.nan, np.nan, np.nan
             if not np.any(mask):
                 return "❌ 参数方程在指定范围内无有效值。"
+            for func, vals in ((fx, x_vals), (fy, y_vals), (fz, z_vals)):
+                if self._find_poles(func, t_vals, vals):  # 趋于无穷的部分不画，免得其余部分被压扁
+                    lo, hi = self._clear_range(vals)
+                    mask &= (vals >= lo) & (vals <= hi)
+            x_vals[~mask], y_vals[~mask], z_vals[~mask] = np.nan, np.nan, np.nan
 
             dpi = self._get_config("plot_dpi", 120)
             fig = plt.figure(figsize=(12, 9), dpi=dpi, facecolor="white")
@@ -1644,10 +1667,10 @@ class MathPlotterCore:
 
                 # v1（蓝）
                 self._draw_2d_arrow(ax, (0, 0), (v1x, v1y), "#2196F3", lw,
-                                    f"v1=({v1x},{v1y})", (0.12, -0.12))
+                                    f"v1={self._pair(v1x, v1y)}", (0.12, -0.12))
                 # v2（红）
                 self._draw_2d_arrow(ax, (0, 0), (v2x, v2y), "#F44336", lw,
-                                    f"v2=({v2x},{v2y})", (0.12, -0.12))
+                                    f"v2={self._pair(v2x, v2y)}", (0.12, -0.12))
                 # 平行四边形辅助线（虚线）：从 v1 终点平移 v2，从 v2 终点平移 v1
                 ax.plot([v1x, rx], [v1y, ry], linestyle="--", linewidth=1.2,
                         color="#9E9E9E", zorder=2)
@@ -1655,14 +1678,14 @@ class MathPlotterCore:
                         color="#9E9E9E", zorder=2)
                 # 结果向量 v1+v2（绿）
                 self._draw_2d_arrow(ax, (0, 0), (rx, ry), "#4CAF50", lw + 1,
-                                    f"v1+v2=({rx},{ry})", (0.15, -0.15))
+                                    f"v1+v2={self._pair(rx, ry)}", (0.15, -0.15))
 
                 self._style_axes(ax)
                 if xlabel:
                     ax.set_xlabel(self._safe_text(xlabel))
                 if ylabel:
                     ax.set_ylabel(self._safe_text(ylabel))
-                ax.set_title(self._safe_text(title) or f"向量加法: v1+v2 = ({rx},{ry})", fontsize=15)
+                ax.set_title(self._safe_text(title) or f"向量加法: v1+v2 = {self._pair(rx, ry)}", fontsize=15)
                 all_x = [0, v1x, v2x, rx]
                 all_y = [0, v1y, v2y, ry]
                 x_margin = (max(all_x) - min(all_x)) * 0.2 + 1.5
@@ -1674,7 +1697,7 @@ class MathPlotterCore:
                 filepath = self._save_and_close(fig)
             finally:
                 plt.close(fig)
-            description = f"📐 已绘制向量加法演示：v1=({v1x},{v1y}) + v2=({v2x},{v2y}) = ({rx},{ry})。"
+            description = f"📐 已绘制向量加法演示：v1={self._pair(v1x, v1y)} + v2={self._pair(v2x, v2y)} = {self._pair(rx, ry)}。"
             await self._send_result(event, description, filepath)
             return description
         except ValueError as e:
@@ -1717,18 +1740,18 @@ class MathPlotterCore:
 
                 # 原向量（灰色虚线 + 实心箭）
                 self._draw_2d_arrow(ax, (0, 0), (px, py), "#9E9E9E", lw,
-                                    f"v=({px},{py})", (0.12, -0.12))
+                                    f"v={self._pair(px, py)}", (0.12, -0.12))
                 # 缩放后向量（橙/紫色）
                 sc_color = "#FF9800" if k >= 0 else "#9C27B0"
                 self._draw_2d_arrow(ax, (0, 0), (sx, sy), sc_color, lw + 1,
-                                    f"{k}v=({sx:.1f},{sy:.1f})", (0.15, -0.15))
+                                    f"{self._num(k)}v={self._pair(sx, sy)}", (0.15, -0.15))
 
                 self._style_axes(ax)
                 if xlabel:
                     ax.set_xlabel(self._safe_text(xlabel))
                 if ylabel:
                     ax.set_ylabel(self._safe_text(ylabel))
-                ax.set_title(self._safe_text(title) or f"向量数乘: {k}·v = ({sx:.1f},{sy:.1f})", fontsize=15)
+                ax.set_title(self._safe_text(title) or f"向量数乘: {self._num(k)}·v = {self._pair(sx, sy)}", fontsize=15)
                 all_x = [0, px, sx]
                 all_y = [0, py, sy]
                 x_margin = (max(all_x) - min(all_x)) * 0.2 + 1.5
@@ -1740,7 +1763,7 @@ class MathPlotterCore:
                 filepath = self._save_and_close(fig)
             finally:
                 plt.close(fig)
-            description = f"📐 已绘制向量数乘演示：{k}·v = ({sx:.1f},{sy:.1f})。"
+            description = f"📐 已绘制向量数乘演示：{self._num(k)}·v = {self._pair(sx, sy)}。"
             await self._send_result(event, description, filepath)
             return description
         except ValueError as e:
@@ -1791,9 +1814,9 @@ class MathPlotterCore:
                                     "e2=(0,1)", (-0.35, -0.05))
                 # 新基 b1（红）, b2（蓝）
                 self._draw_2d_arrow(ax, (0, 0), b1, "#F44336", lw + 1,
-                                    f"b1=({b1[0]},{b1[1]})", (0.12, -0.15))
+                                    f"b1={self._pair(*b1)}", (0.12, -0.15))
                 self._draw_2d_arrow(ax, (0, 0), b2, "#2196F3", lw + 1,
-                                    f"b2=({b2[0]},{b2[1]})", (0.12, -0.15))
+                                    f"b2={self._pair(*b2)}", (0.12, -0.15))
 
                 self._style_axes(ax)
                 if xlabel:
@@ -1801,7 +1824,7 @@ class MathPlotterCore:
                 if ylabel:
                     ax.set_ylabel(self._safe_text(ylabel))
                 ax.set_title(
-                    self._safe_text(title) or f"基变换: 标准基 -> b1=({b1[0]},{b1[1]}), b2=({b2[0]},{b2[1]})",
+                    self._safe_text(title) or f"基变换: 标准基 -> b1={self._pair(*b1)}, b2={self._pair(*b2)}",
                     fontsize=15,
                 )
                 all_x = [0, 1, b1[0], b2[0]]
@@ -1816,7 +1839,7 @@ class MathPlotterCore:
             finally:
                 plt.close(fig)
             description = (f"📐 已绘制基变换演示：标准基 e1=(1,0), e2=(0,1) "
-                           f"→ 新基 b1=({b1[0]},{b1[1]}), b2=({b2[0]},{b2[1]})。")
+                           f"→ 新基 b1={self._pair(*b1)}, b2={self._pair(*b2)}。")
             await self._send_result(event, description, filepath)
             return description
         except ValueError as e:

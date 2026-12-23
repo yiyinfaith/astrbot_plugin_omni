@@ -17,6 +17,7 @@ from astrbot.api import AstrBotConfig, logger
 from astrbot.api.event import AstrMessageEvent, MessageEventResult, filter
 from astrbot.api.star import Context, Star, StarTools
 from astrbot.api.provider import ProviderRequest
+from astrbot.core.agent.message import TextPart
 
 from .omni import (
     fun,
@@ -236,11 +237,6 @@ class OmniPlugin(Star):
         context_config = self._cfg("context_optimization")
         if context_config.get("auto_cleanup_astrbot_cache", True):
             self._cache_cleanup.begin_request_activity()
-        if self._on("llm_tools"):
-            try:
-                await self._command_query.remind_plugin_status(event, req)
-            except Exception as exc:
-                logger.debug(f"[综合插件] 注入指令查询提示失败: {exc}")
         tool_set = getattr(req, "func_tool", None)
         if tool_set is not None:
             for feature, names in FEATURE_TOOLS.items():
@@ -252,7 +248,9 @@ class OmniPlugin(Star):
                 for name in GROUP_IDENTITY_TOOL_NAMES:
                     tool_set.remove_tool(name)
         if self._on("markdown2img"):
-            req.system_prompt = f"{req.system_prompt or ''}\n\n{markdown2img.INSTRUCTION}"
+            # 不改系统提示词，以免影响前缀缓存；临时内容只随本轮请求发送，不写进对话历史
+            guide = f"<markdown_image_guide>\n{markdown2img.INSTRUCTION.strip()}\n</markdown_image_guide>"
+            req.extra_user_content_parts.append(TextPart(text=guide).mark_as_temp())
 
     @filter.on_decorating_result()
     async def on_decorating_result(self, event: AstrMessageEvent):
@@ -497,7 +495,7 @@ class OmniPlugin(Star):
     async def query_commands(
         self, event: AstrMessageEvent, action: str = "search", keyword: str = "", enabled_only: bool = False
     ) -> str:
-        """查询当前 Bot 配置里的指令和插件。回答有哪些插件、某插件是否启用、有什么功能时用 plugins，以查询结果为准；搜索不到指令不代表插件不存在或未启用。
+        """查询当前 Bot 配置里的指令和插件。回答有哪些插件、某插件是否启用、有什么功能（包括你自己的插件功能）之前，先用 plugins 查询实时状态，列当前启用的插件时传 enabled_only=true。以查询结果为准，不要凭目录、README 或旧对话判断；搜索不到指令不代表插件不存在或未启用。结果只适用于当前 Bot 与配置，不可套用到其他 Bot。
 
         Args:
             action(string): search 按关键词搜索指令（结果已含描述和别名，通常够用），detail 查询一条指令的详细用法，executable 列出 execute_command 能执行的指令，plugins 查询插件的安装与启用状态，plugin_commands 列出插件提供的指令

@@ -12,7 +12,6 @@ from astrbot.api.event import AstrMessageEvent
 
 from astrbot.api.star import Context
 
-from astrbot.api.provider import ProviderRequest
 
 from astrbot.core.star import command_management
 
@@ -437,24 +436,6 @@ class CommandQueryCore:
         except Exception as e:
             logger.error(f'查询插件状态失败: {e}')
             return json.dumps({'success': False, 'message': f'查询失败: {e}', 'plugins': []}, ensure_ascii=False)
-
-    async def remind_plugin_status(self, event: AstrMessageEvent, request: ProviderRequest) -> None:
-        """Remind the model to query plugin state for the current bot configuration.
-
-        Args:
-            event: The message event identifying the active bot and configuration.
-            request: The pending request whose available tools determine the reminder.
-        """
-        if not request.func_tool or not any((tool.name == 'query_commands' for tool in request.func_tool.tools)):
-            return
-        try:
-            info = self.context.astrbot_config_mgr.get_conf_info(event.unified_msg_origin)
-            scope = json.dumps({'platform_id': event.get_platform_id(), 'platform_type': event.get_platform_name(), 'config_id': info['id'], 'config_name': info['name']}, ensure_ascii=False)
-            marker = '[omni_plugin_status]'
-            if marker not in (request.system_prompt or ''):
-                request.system_prompt = (request.system_prompt or '') + f'\n\n{marker}\n当前消息所属 Bot 和配置：{scope}。回答插件是否启用、插件清单或自身插件功能前，调用 query_commands（action=plugins）获取实时状态；列当前启用插件时传 enabled_only=true。目录存在、README 内容、没有找到指令或旧对话都不能证明启用状态。结果只适用于当前 Bot 与配置，不可套用到其他 Bot。'
-        except Exception as e:
-            logger.warning(f'无法添加插件状态查询提示: {e}')
 
     async def list_plugin_commands(self, event: AstrMessageEvent, **kwargs) -> str:
         """列出当前 Bot 配置中有生效指令的插件，或指定插件的指令。

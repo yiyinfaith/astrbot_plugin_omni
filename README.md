@@ -25,8 +25,9 @@
 | IP / 域名 | `/查IP <IP或域名>`、`/查域名 <域名>` | 归属地与运营商、Whois 注册信息 |
 | 点赞 | `赞我`、`赞@某人`、`/订阅点赞` | 仅 QQ（aiocqhttp）；订阅后每天首次有人点赞时自动给你点赞，再发一次 `/订阅点赞` 取消 |
 | 重启 AstrBot | `/重启` | 仅 Bot 管理员可用；重启完成后通知耗时与内存，可在配置页开启 Cron 定时重启 |
+| 系统状态 | `/系统状态`、`/status` | 渲染 CPU、内存、Swap、磁盘、网速、运行时间，以及已安装和已启用的插件数量，支持自定义背景图、配色与字体；没有单独的开关，可在 AstrBot 的指令管理里停用 |
 
-QQ 资料卡片（`/盒`）、上传群相册和「@ 工具」已移到[社交管理](https://github.com/yiyinfaith/astrbot_plugin_social_manager)插件；对话回退、上下文查看与压缩、系统状态（`/status`）已移到[对话管理](https://github.com/yiyinfaith/astrbot_plugin_chat_manager)插件。
+QQ 资料卡片（`/盒`）、上传群相册和「@ 工具」已移到[社交管理](https://github.com/yiyinfaith/astrbot_plugin_social_manager)插件；对话回退、上下文查看和压缩已移到[对话管理](https://github.com/yiyinfaith/astrbot_plugin_chat_manager)插件。
 
 ## 函数工具
 
@@ -61,10 +62,11 @@ QQ 资料卡片（`/盒`）、上传群相册和「@ 工具」已移到[社交�
 **柠柚 API（梗图猜词、历史上的今天）**：在 [柠柚 API](https://api.nycnm.cn) 注册，于用户中心获取 API Key，填入「柠柚 API → 柠柚 API Key」。未填时历史上的今天改用免费文字接口。
 
 其余可选项：图片标签识别的 Gradio 地址与模型（默认 `smilingwolf-wd-tagger.hf.space`，可换成自建的同款 Space）。
+**系统状态自定义字体**：本插件不内置状态图字体，留空默认使用文转图服务的字体。如需自定义样式，可在「插件配置 → 系统状态」中分别上传「标题与页脚字体」和「数据与信息字体」（支持 `.ttf` / `.otf` / `.woff` / `.woff2`，单个不超过 15 MB）。
 
 ## 运行依赖
 
-- Markdown 转图片和天气图片由 AstrBot 的文转图服务生成，本机不用装浏览器。服务地址在 AstrBot 的「文本转图像服务 API 地址」里设置，留空用官方公共服务；图上的内容会发给该服务，介意的话可以自建。
+- Markdown 转图片、系统状态和天气图片由 AstrBot 的文转图服务生成，本机不用装浏览器。服务地址在 AstrBot 的「文本转图像服务 API 地址」里设置，留空用官方公共服务；图上的内容会发给该服务，介意的话可以自建。
 - Markdown 里的公式需要文转图服务能访问 jsDelivr，访问不了时公式按原文显示。
 - 二维码识别优先用 pyzbar（Linux 需 `apt install libzbar0`），不可用时自动改用 OpenCV（如已安装）。
 - 数学图像里有中文时需要系统中文字体，如 `apt install fonts-noto-cjk`。
@@ -101,7 +103,8 @@ QQ 资料卡片（`/盒`）、上传群相册和「@ 工具」已移到[社交�
 [command_query](https://github.com/TenmaGabriel0721/astrbot_plugin_command_query)、
 [AstrNa](https://github.com/Sisyphbaous-DT-Project/astrbot_plugin_AstrNa)、
 [AtTool](https://github.com/nuomicici/astrbot_plugin_AtTool)、
-[restart](https://github.com/Zhalstar/astrbot_plugin_restart)
+[restart](https://github.com/Zhalstar/astrbot_plugin_restart)、
+[status-pro](https://github.com/tinkerbellqwq/astrbot_plugin_status-pro)
 
 塔罗牌图来自维基共享资源的 [1909 年韦特塔罗原版扫描](https://commons.wikimedia.org/wiki/Category:Rider-Waite_tarot_deck_(Roses_%26_Lilies))，已进入公有领域。
 

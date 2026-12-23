@@ -26,6 +26,7 @@ from .omni import (
     qrcode_tool,
     restart,
     simple,
+    status,
     tagger,
     tarot,
     translation,
@@ -1151,3 +1152,24 @@ class OmniPlugin(Star):
             self.restart_state.clear()
             logger.error(f"[重启] 触发核心重启失败: {exc}")
             await event.send(event.plain_result(f"❌ 重启失败：{exc}"))
+
+    # ------------------------------------------------------------ 系统状态
+
+    @filter.command("系统状态", alias={"status"})
+    async def status_cmd(self, event: AstrMessageEvent):
+        """查看系统运行状态图：CPU、内存、磁盘、网络、插件数量与运行时长"""
+        stars = self.context.get_all_stars()
+        try:
+            output_path = await status.render_status_image(
+                self._renderer(event, "status"),
+                self._cfg("status"),
+                platform_name=event.get_platform_name(),
+                avatar_url=status.resolve_avatar_url(event),
+                plugins=(len(stars), sum(1 for star in stars if star.activated)),
+                data_dir=self.data_dir,
+            )
+        except Exception as exc:
+            logger.error(f"[系统状态] 生成状态图片失败: {exc}")
+            yield event.plain_result("生成状态图片失败，请检查配置或运行环境。")
+            return
+        yield event.image_result(output_path)

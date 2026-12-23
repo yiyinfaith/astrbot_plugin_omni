@@ -1,5 +1,6 @@
-import copy
+import base64
 
+import copy
 
 import json
 
@@ -618,7 +619,10 @@ class LLMExecutorCore:
         if not image_str:
             return ''
         lower_str = image_str.lower()
-        if lower_str.startswith(('http://', 'https://', 'data:')):
+        if lower_str.startswith(('base64://', 'data:')):
+            # 图片内容会另外作为图片交给模型，编码后的文字有几十万字，不能放进文字结果
+            return '（图片内容已附上）'
+        if lower_str.startswith(('http://', 'https://')):
             return image_str
         if lower_str.startswith('file://'):
             try:
@@ -766,6 +770,19 @@ class LLMExecutorCore:
                     prepared_results.append(MessageEventResult(chain=components))
         return prepared_results
 
+    @staticmethod
+    def _sniff_image_type(image_base64: str) -> str | None:
+        head = base64.b64decode(image_base64[:16])
+        if head.startswith(b'\x89PNG'):
+            return 'image/png'
+        if head.startswith(b'\xff\xd8'):
+            return 'image/jpeg'
+        if head.startswith(b'GIF8'):
+            return 'image/gif'
+        if head.startswith(b'RIFF') and head[8:12] == b'WEBP':
+            return 'image/webp'
+        return None
+
     async def _build_llm_tool_result(self, response: dict[str, Any], image_components: list[Any]) -> CallToolResult:
         """构建可回传给 LLM 的工具结果，包含文本和图片内容。"""
         contents = [TextContent(type='text', text=json.dumps(response, ensure_ascii=False))]
@@ -773,7 +790,10 @@ class LLMExecutorCore:
             try:
                 image_base64 = await comp.convert_to_base64()
                 image_file = getattr(comp, 'file', '') or getattr(comp, 'url', '') or getattr(comp, 'path', '') or ''
-                mime_type, _ = mimetypes.guess_type(str(image_file))
+                # 以图片内容为准：后缀可能不对，有的模型接口会因为类型不符拒绝请求
+                mime_type = self._sniff_image_type(image_base64)
+                if not mime_type and not str(image_file).startswith(('base64://', 'data:')):
+                    mime_type, _ = mimetypes.guess_type(str(image_file))
                 if not mime_type or not mime_type.startswith('image/'):
                     mime_type = 'image/png'
                 contents.append(ImageContent(type='image', data=image_base64, mimeType=mime_type))

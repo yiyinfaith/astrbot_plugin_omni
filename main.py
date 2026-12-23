@@ -81,8 +81,6 @@ HANDLER_FEATURES = {
 # 渲染服务打开页面的时限（毫秒），以及单次渲染请求的总时限（秒）
 RENDER_PAGE_TIMEOUT_MS = 20000
 RENDER_TIMEOUT = 90
-TAG_COMMANDS = {"tag"}
-QR_COMMANDS = {"二维码", "扫码"}
 
 
 class OmniPlugin(Star):
@@ -354,13 +352,15 @@ class OmniPlugin(Star):
     async def on_any_message(self, event: AstrMessageEvent):
         if self._cfg("context_optimization").get("auto_cleanup_astrbot_cache", True):
             self._cache_cleanup.mark_activity()
-        text = (event.message_str or "").strip()
-        first = text.split(maxsplit=1)[0].lstrip("/!~.").lower() if text else ""
-
-        if first not in TAG_COMMANDS:
+        # 这条消息本身就是识图、二维码指令时由指令处理。指令名可能在面板里改过，所以看实际触发了哪个指令
+        running = {
+            handler.handler_name for handler in event.get_extra("activated_handlers") or []
+            if handler.handler_module_path == __name__
+        }
+        if "tag" not in running:
             async for result in self._tag_waiting(event):
                 yield result
-        if first not in QR_COMMANDS:
+        if "qrcode" not in running:
             async for result in self._qr_waiting(event):
                 yield result
 

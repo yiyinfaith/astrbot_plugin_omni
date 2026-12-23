@@ -301,8 +301,9 @@ class MathPlotterCore:
         except Exception:
             return None
 
-    def _parse_range(self, range_str: str):
-        parsed = self._try_parse_range(range_str)
+    def _parse_range(self, range_str: str, fallback: tuple[float, float] | None = None):
+        """范围写错时用 fallback；没给 fallback 时用配置的默认 x 范围。"""
+        parsed = self._try_parse_range(range_str) or fallback
         if parsed is not None:
             return parsed
         default = self._get_config("default_x_range", "-10,10")
@@ -716,14 +717,8 @@ class MathPlotterCore:
             expr = self._parse_expr(raw, extra_symbols=("y",))
             f = lambdify((sym_x, y_sym), expr, "numpy")
 
-            if x_range:
-                x_min, x_max = self._parse_range(x_range)
-            else:
-                x_min, x_max = -5.0, 5.0
-            if y_range:
-                y_min, y_max = self._parse_range(y_range)
-            else:
-                y_min, y_max = x_min, x_max
+            x_min, x_max = self._parse_range(x_range, (-5.0, 5.0))
+            y_min, y_max = self._parse_range(y_range, (x_min, x_max))
 
             xs = np.linspace(x_min, x_max, 400)
             ys = np.linspace(y_min, y_max, 400)
@@ -837,14 +832,8 @@ class MathPlotterCore:
             expr = self._parse_expr(raw, extra_symbols=("y",))
             f = lambdify((sym_x, y_sym), expr, "numpy")
 
-            if x_range:
-                x_min, x_max = self._parse_range(x_range)
-            else:
-                x_min, x_max = -5.0, 5.0
-            if y_range:
-                y_min, y_max = self._parse_range(y_range)
-            else:
-                y_min, y_max = x_min, x_max
+            x_min, x_max = self._parse_range(x_range, (-5.0, 5.0))
+            y_min, y_max = self._parse_range(y_range, (x_min, x_max))
 
             grid_density = self._get_config("plot_3d_grid_density", 200)
             xs = np.linspace(x_min, x_max, grid_density)
@@ -911,10 +900,7 @@ class MathPlotterCore:
             expr = self._parse_expr(raw, extra_symbols=("theta",))
             f = lambdify(theta_sym, expr, "numpy")
 
-            if theta_range:
-                t_min, t_max = self._parse_range(theta_range)
-            else:
-                t_min, t_max = 0.0, 2 * np.pi
+            t_min, t_max = self._parse_range(theta_range, (0.0, 2 * np.pi))
 
             theta_vals = np.linspace(t_min, t_max, 2000)
             try:
@@ -984,10 +970,7 @@ class MathPlotterCore:
             fx = lambdify(t_sym, expr_x, "numpy")
             fy = lambdify(t_sym, expr_y, "numpy")
 
-            if t_range:
-                t_min, t_max = self._parse_range(t_range)
-            else:
-                t_min, t_max = 0.0, 2 * np.pi
+            t_min, t_max = self._parse_range(t_range, (0.0, 2 * np.pi))
 
             t_vals = np.linspace(t_min, t_max, 3000)
             try:
@@ -1077,14 +1060,8 @@ class MathPlotterCore:
             expr = self._parse_expr(raw, extra_symbols=("theta", "phi"))
             f = lambdify((theta_sym, phi_sym), expr, "numpy")
 
-            if theta_range:
-                tmin, tmax = self._parse_range(theta_range)
-            else:
-                tmin, tmax = 0.0, np.pi
-            if phi_range:
-                pmin, pmax = self._parse_range(phi_range)
-            else:
-                pmin, pmax = 0.0, 2 * np.pi
+            tmin, tmax = self._parse_range(theta_range, (0.0, np.pi))
+            pmin, pmax = self._parse_range(phi_range, (0.0, 2 * np.pi))
 
             n_theta = self._get_config("plot_3d_grid_density", 201)
             n_phi = n_theta * 2
@@ -1157,14 +1134,8 @@ class MathPlotterCore:
             fx = lambdify((sym_x, y_sym), expr_x, "numpy")
             fy = lambdify((sym_x, y_sym), expr_y, "numpy")
 
-            if x_range:
-                x_min, x_max = self._parse_range(x_range)
-            else:
-                x_min, x_max = -5.0, 5.0
-            if y_range:
-                y_min, y_max = self._parse_range(y_range)
-            else:
-                y_min, y_max = x_min, x_max
+            x_min, x_max = self._parse_range(x_range, (-5.0, 5.0))
+            y_min, y_max = self._parse_range(y_range, (x_min, x_max))
 
             n = 30  # 箭头网格密度
             xs = np.linspace(x_min, x_max, n)
@@ -1255,14 +1226,8 @@ class MathPlotterCore:
             if len(expr_list) > 5:
                 return "❌ 最多支持 5 个 3D 曲面同时叠加。"
 
-            if x_range:
-                x_min, x_max = self._parse_range(x_range)
-            else:
-                x_min, x_max = -5.0, 5.0
-            if y_range:
-                y_min, y_max = self._parse_range(y_range)
-            else:
-                y_min, y_max = x_min, x_max
+            x_min, x_max = self._parse_range(x_range, (-5.0, 5.0))
+            y_min, y_max = self._parse_range(y_range, (x_min, x_max))
 
             grid_density = self._get_config("plot_3d_grid_density", 150)
             xs = np.linspace(x_min, x_max, grid_density)
@@ -1355,18 +1320,9 @@ class MathPlotterCore:
             expr = self._parse_expr(raw, extra_symbols=("y", "z"))
             f = lambdify((sym_x, y_sym, z_sym), expr, "numpy")
 
-            if x_range:
-                x_min, x_max = self._parse_range(x_range)
-            else:
-                x_min, x_max = -3.0, 3.0
-            if y_range:
-                y_min, y_max = self._parse_range(y_range)
-            else:
-                y_min, y_max = x_min, x_max
-            if z_range:
-                z_min, z_max = self._parse_range(z_range)
-            else:
-                z_min, z_max = x_min, x_max
+            x_min, x_max = self._parse_range(x_range, (-3.0, 3.0))
+            y_min, y_max = self._parse_range(y_range, (x_min, x_max))
+            z_min, z_max = self._parse_range(z_range, (x_min, x_max))
 
             n_xy = self._get_config("plot_3d_grid_density", 120)
             n_z = 60
@@ -1465,10 +1421,7 @@ class MathPlotterCore:
             fy = lambdify(t_sym, expr_y, "numpy")
             fz = lambdify(t_sym, expr_z, "numpy")
 
-            if t_range:
-                t_min, t_max = self._parse_range(t_range)
-            else:
-                t_min, t_max = 0.0, 4 * np.pi
+            t_min, t_max = self._parse_range(t_range, (0.0, 4 * np.pi))
 
             t_vals = np.linspace(t_min, t_max, 2000)
             try:

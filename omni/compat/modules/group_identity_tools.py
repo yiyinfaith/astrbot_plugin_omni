@@ -303,7 +303,7 @@ async def query_group_upcoming_birthdays(
 
     truncated = len(members) > GROUP_UPCOMING_BIRTHDAY_MAX_MEMBERS
     target_members = members[:GROUP_UPCOMING_BIRTHDAY_MAX_MEMBERS]
-    birthdays = await collect_upcoming_birthdays(
+    birthdays, unchecked = await collect_upcoming_birthdays(
         context,
         target_members,
         normalized_days,
@@ -316,9 +316,9 @@ async def query_group_upcoming_birthdays(
         "days": normalized_days,
         "birthdays": birthdays,
     }
-    if truncated:
+    if truncated or unchecked:
         payload["truncated"] = True
-        payload["checked_members"] = len(target_members)
+        payload["checked_members"] = len(target_members) - unchecked
         payload["total_members"] = len(members)
     return format_tool_result(payload)
 
@@ -469,7 +469,8 @@ async def collect_upcoming_birthdays(
     *,
     logger: Any | None = None,
     timeout_seconds: float = GROUP_UPCOMING_BIRTHDAY_TIMEOUT_SECONDS,
-) -> list[dict[str, Any]]:
+) -> tuple[list[dict[str, Any]], int]:
+    """返回（近期过生日的成员，因超时没查到的人数）。"""
     semaphore = asyncio.Semaphore(GROUP_BIRTHDAY_LOOKUP_CONCURRENCY)
 
     async def collect_one(member: dict[str, Any]) -> dict[str, Any] | None:
@@ -493,7 +494,7 @@ async def collect_upcoming_birthdays(
 
     tasks = [asyncio.create_task(collect_one(member)) for member in members]
     if not tasks:
-        return []
+        return [], 0
     done, pending = await asyncio.wait(tasks, timeout=max(0.5, float(timeout_seconds)))
     for task in pending:
         task.cancel()
@@ -511,7 +512,7 @@ async def collect_upcoming_birthdays(
             birthdays.append(item)
 
     birthdays.sort(key=sort_upcoming_birthday_key)
-    return birthdays
+    return birthdays, len(pending)
 
 
 def normalize_upcoming_days(days: Any) -> int:

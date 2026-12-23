@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import time
 import uuid
@@ -39,6 +40,19 @@ def command_rest(event: Any) -> str:
     """去掉指令名后的参数文本，例如 `fy 英语 你好` -> `英语 你好`。"""
     parts = (getattr(event, "message_str", "") or "").strip().split(maxsplit=1)
     return parts[1].strip() if len(parts) > 1 else ""
+
+
+def load_history(raw) -> list[dict]:
+    """解析会话历史，兼容被双重序列化的旧数据。"""
+    if not raw:
+        return []
+    data = raw
+    for _ in range(2):
+        if isinstance(data, str):
+            data = json.loads(data)
+    if not isinstance(data, list):
+        raise ValueError("对话历史不是消息列表")
+    return data
 
 
 def sender_key(event: Any) -> str:
@@ -85,8 +99,6 @@ def find_image_url(data: Any) -> str:
 
 async def fetch_image_from_api(url: str, *, params: dict | None = None, seconds: float = 15) -> bytes:
     """调用随机图片类接口：直接返回图片或返回带图片链接的 JSON 都支持。"""
-    import json
-
     # 有的接口挂在 CDN 后面，同一个地址的结果会被缓存一整天，每次拿到同一张图；带一个每次不同的参数绕开缓存
     params = {**(params or {}), "_": uuid.uuid4().hex}
     status, ctype, body = await fetch(url, params=params, seconds=seconds)

@@ -24,13 +24,9 @@
 | 翻译 | `/翻译 <目标语种> <内容>` | 百度翻译，28 种语言；只发 `/翻译` 查看语种 |
 | IP / 域名 | `/查IP <IP或域名>`、`/查域名 <域名>` | 归属地与运营商、Whois 注册信息 |
 | 点赞 | `赞我`、`赞@某人`、`/订阅点赞` | 仅 QQ（aiocqhttp）；订阅后每天首次有人点赞时自动给你点赞，再发一次 `/订阅点赞` 取消 |
-| 对话回退 | `/回退 [轮数]`、`/取消回退` | 不满意回复时删掉最近几轮对话（默认 1 轮，最多 10 轮）重新提问；下一次对话前可恢复 |
-| 查看上下文 | `/上下文`、`/context` | 最近一次请求时模型实际收到的上下文 Token（含人格、工具说明、临时提示和历史）和占模型上限的比例，不是历次累计 |
-| 上下文压缩 | `/压缩`、`/compact` | 手动触发一次 AstrBot 自带的上下文压缩，把较早的对话总结成摘要，并回复压缩前后模型实际收到的上下文 Token（含人格和工具说明，为此会多发一次极短的请求实测）；压缩模型、提示词和保留比例沿用 AstrBot 的设置，没选压缩模型时用当前对话模型 |
 | 重启 AstrBot | `/重启` | 仅 Bot 管理员可用；重启完成后通知耗时与内存，可在配置页开启 Cron 定时重启 |
-| 系统状态 | `/status` | 渲染 CPU、内存、Swap、磁盘、网速、运行时间与插件数量状态卡片，支持自定义背景图、配色与字体 |
 
-QQ 资料卡片（`/盒`）、上传群相册和「@ 工具」已移到[社交管理](https://github.com/yiyinfaith/astrbot_plugin_social_manager)插件。
+QQ 资料卡片（`/盒`）、上传群相册和「@ 工具」已移到[社交管理](https://github.com/yiyinfaith/astrbot_plugin_social_manager)插件；对话回退、上下文查看与压缩、系统状态（`/status`）已移到[对话管理](https://github.com/yiyinfaith/astrbot_plugin_chat_manager)插件。
 
 ## 函数工具
 
@@ -66,11 +62,9 @@ QQ 资料卡片（`/盒`）、上传群相册和「@ 工具」已移到[社交�
 
 其余可选项：图片标签识别的 Gradio 地址与模型（默认 `smilingwolf-wd-tagger.hf.space`，可换成自建的同款 Space）。
 
-**系统状态自定义字体**：本插件不内置状态图字体，留空默认使用文转图服务的字体。如需自定义样式，可在「插件配置 → 系统状态」中分别上传「标题与页脚字体」和「数据与信息字体」（支持 `.ttf` / `.otf` / `.woff` / `.woff2`，单个不超过 15 MB）。
-
 ## 运行依赖
 
-- Markdown 转图片、系统状态和天气图片由 AstrBot 的文转图服务生成，本机不用装浏览器。服务地址在 AstrBot 的「文本转图像服务 API 地址」里设置，留空用官方公共服务；图上的内容会发给该服务，介意的话可以自建。
+- Markdown 转图片和天气图片由 AstrBot 的文转图服务生成，本机不用装浏览器。服务地址在 AstrBot 的「文本转图像服务 API 地址」里设置，留空用官方公共服务；图上的内容会发给该服务，介意的话可以自建。
 - Markdown 里的公式需要文转图服务能访问 jsDelivr，访问不了时公式按原文显示。
 - 二维码识别优先用 pyzbar（Linux 需 `apt install libzbar0`），不可用时自动改用 OpenCV（如已安装）。
 - 数学图像里有中文时需要系统中文字体，如 `apt install fonts-noto-cjk`。
@@ -103,13 +97,11 @@ QQ 资料卡片（`/盒`）、上传群相册和「@ 工具」已移到[社交�
 [safebooru](https://github.com/Last-emo-boy/astrbot_plugin_safebooru)、
 [Translation](https://github.com/zengweis/astrbot_plugin_Translation)、
 [zanwo](https://github.com/Futureppo/astrbot_plugin_zanwo)、
-[llm_amnesia](https://github.com/SinkAbyss/astrbot_plugin_llm_amnesia)、
 [llm_executor](https://github.com/TenmaGabriel0721/astrbot_plugin_llm_executor)、
 [command_query](https://github.com/TenmaGabriel0721/astrbot_plugin_command_query)、
 [AstrNa](https://github.com/Sisyphbaous-DT-Project/astrbot_plugin_AstrNa)、
 [AtTool](https://github.com/nuomicici/astrbot_plugin_AtTool)、
-[restart](https://github.com/Zhalstar/astrbot_plugin_restart)、
-[status-pro](https://github.com/tinkerbellqwq/astrbot_plugin_status-pro)
+[restart](https://github.com/Zhalstar/astrbot_plugin_restart)
 
 塔罗牌图来自维基共享资源的 [1909 年韦特塔罗原版扫描](https://commons.wikimedia.org/wiki/Category:Rider-Waite_tarot_deck_(Roses_%26_Lilies))，已进入公有领域。
 

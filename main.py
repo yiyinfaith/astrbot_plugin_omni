@@ -19,16 +19,13 @@ from astrbot.api.star import Context, Star, StarTools
 from astrbot.api.provider import ProviderRequest
 
 from .omni import (
-    compact,
     fun,
     ipquery,
     markdown2img,
     plot_tools,
     qrcode_tool,
     restart,
-    rewind,
     simple,
-    status,
     tagger,
     tarot,
     translation,
@@ -45,6 +42,7 @@ from .omni.common import (
     fetch,
     image_bytes,
     image_suffix,
+    load_history,
     message_images,
     section,
     sender_key,
@@ -77,10 +75,7 @@ HANDLER_FEATURES = {
     "gengtu_answer": "gengtu", "random_image": "safebooru", "tag": "tagger", "qrcode": "qrcode",
     "weather_cmd": "weather", "translate_cmd": "translation", "ip_query": "ipquery", "whois_query": "ipquery",
     "like_me": "zanwo", "subscribe_like": "zanwo",
-    "rewind_cmd": "rewind", "cancel_rewind": "rewind",
-    "context_cmd": "compact", "compact_cmd": "compact",
     "restart_system": "restart",
-    "status_cmd": "status",
 }
 # 渲染服务打开页面的时限（毫秒），以及单次渲染请求的总时限（秒）
 RENDER_PAGE_TIMEOUT_MS = 20000
@@ -110,8 +105,6 @@ class OmniPlugin(Star):
         self.sensoji = Sensoji(self.data_dir, PLUGIN_DIR / "fonts")
         self.tag_waiter = ImageWaiter()
         self.qr_waiter = ImageWaiter()
-        self.rewinder = rewind.Rewinder()
-        self.prompts = compact.PromptCache()
         self.restart_state = restart.RestartStateStore(self.data_dir / "restart_state.json")
         self.dashboard_client = restart.DashboardClient(context)
         self.restart_scheduler = restart.RestartScheduler(context, self.dashboard_client.restart)
@@ -249,11 +242,6 @@ class OmniPlugin(Star):
                 await self._command_query.remind_plugin_status(event, req)
             except Exception as exc:
                 logger.debug(f"[综合插件] 注入指令查询提示失败: {exc}")
-        # 会话里开始新的对话后，之前回退的内容不能再恢复，并顺手清理废弃的旧分支
-        try:
-            await self.rewinder.drop_and_cleanup(self._conversations(), event.unified_msg_origin)
-        except Exception:
-            self.rewinder.drop(event.unified_msg_origin)
         tool_set = getattr(req, "func_tool", None)
         if tool_set is not None:
             for feature, names in FEATURE_TOOLS.items():
@@ -307,8 +295,6 @@ class OmniPlugin(Star):
 
     @filter.on_agent_done(priority=1000)
     async def on_agent_done(self, event: AstrMessageEvent, run_context, response):
-        if self._on("compact"):
-            self.prompts.remember(run_context)
         if self._cfg("context_optimization").get("auto_cleanup_astrbot_cache", True):
             self._cache_cleanup.end_activity()
 
@@ -488,62 +474,6 @@ class OmniPlugin(Star):
             pass
         yield event.plain_result(f"🎨 Emoji合成结果：\n{emojis[0]} + {emojis[1]} =\n查看合成图片：{url}")
 
-    # ------------------------------------------------------------ 对话回退
-
-    def _conversations(self):
-        return getattr(self.context, "conversations", None) or self.context.conversation_manager
-
-    @filter.command("回退")
-    async def rewind_cmd(self, event: AstrMessageEvent):
-        """回退最近几轮对话：/回退 [轮数]"""
-        if not self._on("rewind"):
-            return
-        rounds = rewind.parse_rounds(command_rest(event))
-        if rounds is None:
-            text = rewind.USAGE
-        else:
-            text = await self.rewinder.rewind(self._conversations(), event.unified_msg_origin, rounds)
-        yield event.plain_result(text)
-
-    @filter.command("取消回退")
-    async def cancel_rewind(self, event: AstrMessageEvent):
-        """恢复刚才回退掉的对话"""
-        if not self._on("rewind"):
-            return
-        yield event.plain_result(
-            await self.rewinder.restore(self._conversations(), event.unified_msg_origin)
-        )
-
-    # ------------------------------------------------------------ 上下文查看与压缩
-
-    @filter.command("上下文", alias={"context"})
-    async def context_cmd(self, event: AstrMessageEvent):
-        """查看当前上下文有多长，包含人格、工具说明和历史"""
-        if not self._on("compact"):
-            return
-        try:
-            text = await compact.describe(self.context, self._conversations(), event.unified_msg_origin)
-        except Exception as exc:
-            logger.error(f"[上下文] 查看失败: {exc}", exc_info=True)
-            text = "查看上下文失败，请稍后再试 ❌"
-        yield event.plain_result(text)
-
-    @filter.command("压缩", alias={"compact"})
-    async def compact_cmd(self, event: AstrMessageEvent):
-        """压缩当前对话的上下文：把较早的内容总结成摘要"""
-        if not self._on("compact"):
-            return
-        umo = event.unified_msg_origin
-        try:
-            done, text = await compact.compact(self.context, self._conversations(), umo, self.prompts)
-            if done:
-                # 历史已经改写，之前回退的内容不能再恢复
-                await self.rewinder.drop_and_cleanup(self._conversations(), umo)
-        except Exception as exc:
-            logger.error(f"[上下文压缩] 压缩失败: {exc}", exc_info=True)
-            text = "压缩失败，请稍后再试 ❌"
-        yield event.plain_result(text)
-
     # ------------------------------------------------------------ LLM 指令执行与查询
 
     @filter.llm_tool(name="execute_command")
@@ -692,12 +622,12 @@ class OmniPlugin(Star):
             return
         contexts = []
         try:
-            manager = self._conversations()
+            manager = getattr(self.context, "conversations", None) or self.context.conversation_manager
             cid = await manager.get_curr_conversation_id(umo)
             if cid:
                 conversation = await manager.get_conversation(umo, cid)
                 history = getattr(conversation, "history", None)
-                contexts = rewind.load_history(history) if history else []
+                contexts = load_history(history) if history else []
         except Exception as exc:
             logger.debug(f"[抽签] 读取对话上下文失败: {exc}")
         try:
@@ -1221,31 +1151,3 @@ class OmniPlugin(Star):
             self.restart_state.clear()
             logger.error(f"[重启] 触发核心重启失败: {exc}")
             await event.send(event.plain_result(f"❌ 重启失败：{exc}"))
-
-    # ------------------------------------------------------------ 系统状态
-
-    @filter.command("status")
-    async def status_cmd(self, event: AstrMessageEvent):
-        """查看系统运行状态图：CPU、内存、磁盘、网络与运行时长"""
-        if not self._on("status"):
-            return
-        platform_name = getattr(getattr(event, "platform_meta", None), "name", None) or event.get_platform_name()
-        try:
-            stars = self.context.get_all_stars() if hasattr(self.context, "get_all_stars") else []
-            plugins_count = len(stars or [])
-        except Exception:
-            plugins_count = 0
-        try:
-            output_path = await status.render_status_image(
-                self._renderer(event, "status"),
-                self._cfg("status"),
-                platform_name=str(platform_name or ""),
-                avatar_url=status.resolve_avatar_url(event),
-                plugins_count=plugins_count,
-                data_dir=self.data_dir,
-            )
-        except Exception as exc:
-            logger.error(f"[系统状态] 生成状态图片失败: {exc}")
-            yield event.plain_result("生成状态图片失败，请检查配置或运行环境。")
-            return
-        yield event.image_result(output_path)

@@ -72,11 +72,11 @@ FEATURE_TOOLS = {
 # 处理函数 -> 所属功能。功能关闭时把这些指令设为禁用，不再被匹配，也不会出现在指令列表里
 HANDLER_FEATURES = {
     "left_brain": "left_brain", "history_today": "history_today", "dot_matrix": "dot_matrix",
-    "look_leg": "look_leg", "emoji_mix": "emoji_mix", "jrrp": "jrrp", "sensoji_draw": "sensoji", "sensoji_change": "sensoji",
+    "look_leg": "look_leg", "emoji_mix": "emoji_mix", "emoji_mix_compact": "emoji_mix", "jrrp": "jrrp", "sensoji_draw": "sensoji", "sensoji_change": "sensoji",
     "sensoji_explain": "sensoji", "tarot_reading": "tarot", "gengtu_question": "gengtu",
     "gengtu_answer": "gengtu", "random_image": "safebooru", "tag": "tagger", "qrcode": "qrcode",
     "weather_cmd": "weather", "translate_cmd": "translation", "ip_query": "ipquery", "whois_query": "ipquery",
-    "like_me": "zanwo", "subscribe_like": "zanwo",
+    "like_me": "zanwo", "like_text": "zanwo", "subscribe_like": "zanwo",
     "restart_system": "restart",
 }
 # 渲染服务打开页面的时限（毫秒），以及单次渲染请求的总时限（秒）
@@ -154,6 +154,17 @@ class OmniPlugin(Star):
             await asyncio.gather(*pending, return_exceptions=True)
 
     # ------------------------------------------------------------ 公共
+
+    def _command_takes(self, event: AstrMessageEvent, handler_name: str) -> bool:
+        """同名指令已经匹配到这条消息，或在面板里被停用时，关键词匹配不再处理。"""
+        from astrbot.core.star.star_handler import star_handlers_registry
+
+        activated = event.get_extra("activated_handlers") or []
+        return any(
+            not handler.enabled or handler in activated
+            for handler in star_handlers_registry.get_handlers_by_module_name(type(self).__module__)
+            if handler.handler_name == handler_name
+        )
 
     def _on(self, feature: str) -> bool:
         cfg = section(self.config, feature)
@@ -366,7 +377,7 @@ class OmniPlugin(Star):
 
     @filter.command("左右脑互搏")
     async def left_brain(self, event: AstrMessageEvent, rounds: int = 3):
-        """左右脑互搏，可指定回合数"""
+        """[回合数]，让 AI 的左右脑互相攻击，默认 3 回合"""
         if not self._on("left_brain"):
             return
         try:
@@ -399,7 +410,7 @@ class OmniPlugin(Star):
 
     @filter.command("历史上的今天")
     async def history_today(self, event: AstrMessageEvent):
-        """历史上的今天"""
+        """查看历史上的今天发生的事件"""
         if not self._on("history_today"):
             return
         key, seconds = self._nycnm()
@@ -418,7 +429,7 @@ class OmniPlugin(Star):
 
     @filter.command("点阵字")
     async def dot_matrix(self, event: AstrMessageEvent):
-        """点阵字 内容 填充字"""
+        """<内容> <填充字>，用填充字拼出点阵字"""
         if not self._on("dot_matrix"):
             return
         parsed = fun.parse_dot_matrix(event.message_str or "")
@@ -447,11 +458,23 @@ class OmniPlugin(Star):
             return
         yield event.image_result(self._image_file(data, "leg"))
 
-    @filter.regex(r"^合成")
+    @filter.command("合成")
     async def emoji_mix(self, event: AstrMessageEvent):
-        """合成两个 Emoji：/合成😀😭，可不加空格"""
+        """<两个 Emoji>，把两个表情合成一张图，如 😀😭"""
+        async for result in self._emoji_mix(event):
+            yield result
+
+    @filter.regex(r"^合成\S")
+    async def emoji_mix_compact(self, event: AstrMessageEvent):
+        """指令名后不加空格的写法：/合成😀😭"""
         # 正则不像指令那样要求唤醒，这里补上：必须带前缀、@机器人或在私聊中
-        if not event.is_at_or_wake_command or not self._on("emoji_mix"):
+        if not event.is_at_or_wake_command or self._command_takes(event, "emoji_mix"):
+            return
+        async for result in self._emoji_mix(event):
+            yield result
+
+    async def _emoji_mix(self, event: AstrMessageEvent):
+        if not self._on("emoji_mix"):
             return
         emojis = fun.parse_emoji_mix((event.message_str or "").strip())
         if emojis is None:
@@ -527,7 +550,7 @@ class OmniPlugin(Star):
 
     @filter.command("今日人品")
     async def jrrp(self, event: AstrMessageEvent):
-        """今日人品，每人每天固定，范围 1-100"""
+        """查看今日人品（1～100），每人每天固定"""
         if not self._on("jrrp"):
             return
         yield event.plain_result(simple.jrrp(str(event.get_sender_id()), event.get_sender_name()))
@@ -672,7 +695,7 @@ class OmniPlugin(Star):
 
     @filter.command("塔罗牌")
     async def tarot_reading(self, event: AstrMessageEvent):
-        """塔罗牌 [单张] [问题]，默认抽三张看过去、现在、未来"""
+        """[单张] [问题]，抽牌并解读，默认抽三张看过去、现在、未来"""
         if not self._on("tarot"):
             return
         spread, question = tarot.parse(command_rest(event))
@@ -690,7 +713,7 @@ class OmniPlugin(Star):
 
     @filter.command("梗图")
     async def gengtu_question(self, event: AstrMessageEvent):
-        """梗图猜词：获取一道题"""
+        """获取一道梗图猜词题"""
         if not self._on("gengtu"):
             return
         url, key, seconds = self._gengtu_args()
@@ -713,7 +736,7 @@ class OmniPlugin(Star):
 
     @filter.command("答案")
     async def gengtu_answer(self, event: AstrMessageEvent):
-        """梗图作答；不带内容时查看答案"""
+        """[内容]，回答梗图题目，不填查看答案"""
         if not self._on("gengtu"):
             return
         key = sender_key(event)
@@ -753,7 +776,7 @@ class OmniPlugin(Star):
 
     @filter.command("随机图片")
     async def random_image(self, event: AstrMessageEvent):
-        """随机图片 [标签]：不带标签完全随机，标签支持中文"""
+        """[标签]，发送随机图片，标签支持中文"""
         if not self._on("safebooru"):
             return
         tag = command_rest(event)
@@ -793,7 +816,7 @@ class OmniPlugin(Star):
 
     @filter.command("tag")
     async def tag(self, event: AstrMessageEvent):
-        """识别图片 tag：带图或引用图片发送，或发送后再发图"""
+        """识别图片标签；带图或引用图片发送，也可先发指令再发图"""
         if not self._on("tagger"):
             return
         images = message_images(event)
@@ -836,7 +859,7 @@ class OmniPlugin(Star):
 
     @filter.command("二维码", alias={"扫码"})
     async def qrcode(self, event: AstrMessageEvent):
-        """二维码：带内容生成，带图（或引用图片）识别成链接"""
+        """[内容]，生成二维码；带图或引用图片时识别图中的二维码"""
         if not self._on("qrcode"):
             return
         images = message_images(event)
@@ -928,7 +951,7 @@ class OmniPlugin(Star):
 
     @filter.command("天气")
     async def weather_cmd(self, event: AstrMessageEvent):
-        """天气 [城市]：实况、未来 3 天预报和生活指数"""
+        """[城市]，查看实况、未来 3 天预报和生活指数，不填用默认城市"""
         if not self._on("weather"):
             return
         async for result in self._weather(event, command_rest(event)):
@@ -950,7 +973,7 @@ class OmniPlugin(Star):
 
     @filter.command("翻译")
     async def translate_cmd(self, event: AstrMessageEvent):
-        """翻译 <目标语种> <内容>"""
+        """<目标语种> <内容>，翻译文字"""
         if not self._on("translation"):
             return
         parts = command_rest(event).split(maxsplit=1)
@@ -970,7 +993,7 @@ class OmniPlugin(Star):
 
     @filter.command("查IP", alias={"查ip"})
     async def ip_query(self, event: AstrMessageEvent):
-        """查IP <IP或域名>：归属地、运营商"""
+        """<IP|域名>，查询归属地和运营商"""
         if not self._on("ipquery"):
             return
         target = command_rest(event).split(maxsplit=1)
@@ -978,7 +1001,7 @@ class OmniPlugin(Star):
 
     @filter.command("查域名")
     async def whois_query(self, event: AstrMessageEvent):
-        """查域名 <域名>：Whois 注册信息"""
+        """<域名>，查询 Whois 注册信息"""
         if not self._on("ipquery"):
             return
         target = command_rest(event).split(maxsplit=1)
@@ -1077,18 +1100,20 @@ class OmniPlugin(Star):
             logger.warning(f"[点赞] 自动点赞订阅用户失败: {exc}")
 
     @filter.platform_adapter_type(filter.PlatformAdapterType.AIOCQHTTP)
-    @filter.regex(r"^赞.*")
+    @filter.command("赞我")
     async def like_me(self, event: AstrMessageEvent):
-        """发送“赞我”或“赞@某人”点赞"""
-        if not self._on("zanwo"):
+        """给自己点赞；给别人点赞请发送 赞@某人"""
+        async for result in self._like(event, [str(event.get_sender_id())]):
+            yield result
+
+    @filter.platform_adapter_type(filter.PlatformAdapterType.AIOCQHTTP)
+    @filter.regex(r"^赞.*")
+    async def like_text(self, event: AstrMessageEvent):
+        """不带前缀的“赞我”，以及“赞@某人”"""
+        if self._command_takes(event, "like_me"):
             return
-        cfg = self._zanwo_cfg()
-        group_id = str(event.get_group_id() or "")
-        allowed = {str(g) for g in cfg.get("white_list_groups") or []}
-        if group_id and allowed and group_id not in allowed:
-            return
-        text = (event.message_str or "").strip()
-        if text == "赞我":
+        targets = []  # “赞同@某人的看法”之类的话不点赞
+        if (event.message_str or "").strip() == "赞我":
             targets = [str(event.get_sender_id())]
         elif zanwo.LIKE_OTHERS.fullmatch(zanwo.plain_text_without_at(event)):
             self_id = str(event.get_self_id())
@@ -1099,9 +1124,16 @@ class OmniPlugin(Star):
                     if isinstance(seg, Comp.At) and str(seg.qq) not in (self_id, "all")
                 )
             )
-        else:
-            targets = []  # “赞同@某人的看法”之类的话不点赞
-        if not targets:
+        async for result in self._like(event, targets):
+            yield result
+
+    async def _like(self, event: AstrMessageEvent, targets: list[str]):
+        if not targets or not self._on("zanwo"):
+            return
+        cfg = self._zanwo_cfg()
+        group_id = str(event.get_group_id() or "")
+        allowed = {str(g) for g in cfg.get("white_list_groups") or []}
+        if group_id and allowed and group_id not in allowed:
             return
         client = event.bot
         yield event.plain_result(await zanwo.like_users(client, targets))
@@ -1110,7 +1142,7 @@ class OmniPlugin(Star):
     @filter.platform_adapter_type(filter.PlatformAdapterType.AIOCQHTTP)
     @filter.command("订阅点赞")
     async def subscribe_like(self, event: AstrMessageEvent):
-        """订阅每日自动点赞；已订阅时再发一次即取消"""
+        """订阅每日自动点赞，已订阅时再发一次取消"""
         if not self._on("zanwo"):
             return
         cfg = self._zanwo_cfg()

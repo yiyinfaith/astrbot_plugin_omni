@@ -245,6 +245,42 @@ def embed_font(font: dict[str, str] | None, text: str) -> dict[str, str] | None:
     return {"data_uri": f"data:{mime};base64,{base64.b64encode(data).decode('ascii')}", "format": kind}
 
 
+# 环回镜像、内存盘、光驱、软驱：不是独立硬盘，环回镜像占用的空间已经算在它所在的分区里
+_VIRTUAL_DISK_PREFIXES = ("/dev/loop", "/dev/zram", "/dev/ram", "/dev/sr", "/dev/fd")
+
+
+def _real_disk_device(part: Any) -> str:
+    """返回分区所在的真实磁盘设备；不是本机硬盘分区时返回空字符串。"""
+    if os.name == "nt":
+        # 没有文件系统的是空光驱、空读卡器
+        return part.device if part.fstype and "cdrom" not in part.opts.split(",") else ""
+    if part.fstype == "zfs":  # ZFS 的设备名是存储池，不在 /dev 下
+        return part.device
+    device = os.path.realpath(part.device) if part.device.startswith("/dev/") else ""
+    return "" if device.startswith(_VIRTUAL_DISK_PREFIXES) else device
+
+
+def _collect_disk_usage() -> tuple[int, int]:
+    """统计本机硬盘分区的总容量和已用容量（字节），同一分区多处挂载只算一次。"""
+    import psutil
+
+    mounts: dict[str, str] = {}
+    for part in psutil.disk_partitions(all=False):
+        if device := _real_disk_device(part):
+            mounts.setdefault(device, part.mountpoint)
+
+    total_disk = 0
+    used_disk = 0
+    for mountpoint in mounts.values() or [os.path.abspath(os.sep)]:  # 有的容器里列不出硬盘分区
+        try:
+            usage = psutil.disk_usage(mountpoint)
+        except OSError:
+            continue
+        total_disk += usage.total
+        used_disk += usage.used
+    return total_disk, used_disk
+
+
 def _sample_static_metrics(
     cpu_percent: float,
     net_start: Any,
@@ -271,21 +307,7 @@ def _sample_static_metrics(
     swap_used = swap.used / gib
     swap_usage = max(0.0, min(1.0, swap.percent / 100.0)) if swap.total > 0 else 0.0
 
-    total_disk = 0
-    used_disk = 0
-    seen_devices: set[str] = set()
-    mounts = [(part.device, part.mountpoint) for part in psutil.disk_partitions(all=False)]
-    for device, mountpoint in mounts or [("", os.path.abspath(os.sep))]:  # 有的容器里列不出分区
-        if device and device in seen_devices:
-            continue
-        try:
-            usage = psutil.disk_usage(mountpoint)
-        except OSError:
-            continue
-        if device:
-            seen_devices.add(device)
-        total_disk += usage.total
-        used_disk += usage.used
+    total_disk, used_disk = _collect_disk_usage()
     disk_total = total_disk / gib
     disk_used = used_disk / gib
     disk_usage = max(0.0, min(1.0, used_disk / total_disk)) if total_disk > 0 else 0.0

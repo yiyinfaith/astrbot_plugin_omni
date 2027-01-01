@@ -264,10 +264,11 @@ def roll(settings: Settings) -> Roll:
     return Roll(round(random.uniform(1, 60), 2), round(volume, 2), crit)
 
 
-def result_text(name: str, result: Roll, count: int) -> str:
+def result_text(name: str, result: Roll, count: int) -> tuple[str, str]:
+    """互动结果的前后两段，中间放对方的头像。"""
     crit = "💥 暴击！" if result.crit else ""
     times = "这是ta的初体验。" if count == 1 else f"这是ta的第{count}次。"
-    return f"你和{name}发生了{result.minutes}min长的ccb行为，向ta注入了{crit}{result.volume:.2f}ml的生命因子。\n{times}"
+    return f"你和{name}发生了{result.minutes}min长的ccb行为，向ta注入了{crit}{result.volume:.2f}ml的生命因子。", times
 
 
 def ranking(records: Iterable[dict]) -> list[dict]:
@@ -331,12 +332,12 @@ MEDALS = ((233, 173, 38), (152, 165, 182), (203, 131, 82))
 CARD_WIDTH, HEAD, GAP, LABELS, ROW = 640, 104, 20, 34, 42
 
 
-async def fetch_avatars(users: Iterable[str]) -> dict[str, bytes]:
-    """取 QQ 头像，取不到的跳过，卡片上改画昵称的第一个字。"""
+async def fetch_avatars(users: Iterable[str], size: int = 100) -> dict[str, bytes]:
+    """取 QQ 头像，size 可用 100 或 640；取不到的不在结果里。"""
 
     async def one(user: str) -> tuple[str, bytes]:
         try:
-            status, _, data = await fetch("https://q4.qlogo.cn/headimg_dl", params={"dst_uin": user, "spec": "100"}, seconds=4)
+            status, _, data = await fetch("https://q4.qlogo.cn/headimg_dl", params={"dst_uin": user, "spec": str(size)}, seconds=4)
             return user, data if status == 200 else b""
         except Exception as exc:
             logger.debug(f"[CCB] 获取头像失败: {type(exc).__name__}: {exc}")

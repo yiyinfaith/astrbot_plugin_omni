@@ -607,16 +607,23 @@ class OmniPlugin(Star):
             result = ccb.roll(settings)
             # QQ 昵称随时能查；其他平台查不到，把这次见到的存下来
             seen = {} if bot else {target: ccb.clean_name(fallback), sender: ccb.clean_name(event.get_sender_name())}
-            count = await self.ccb_store.add(group_id, target, sender, result.volume, seen)
+            count, avatars = await asyncio.gather(
+                self.ccb_store.add(group_id, target, sender, result.volume, seen),
+                ccb.fetch_avatars([target] if bot else [], 640),
+            )
         except ccb.StoreError as exc:
             logger.error(f"[CCB] {exc}")
             yield event.plain_result("CCB 数据读写失败，这次没有记上，请让管理员查看日志。")
             return
-        text = ccb.result_text(name, result, count)
+        text, ending = ccb.result_text(name, result, count)
         if settings.ban_duration and random.random() < settings.misfire_probability:
             self.ccb_cooldown.ban(sender, settings.ban_duration)
-            text += "\n💥你的牛牛炸膛了！满身疮痍，再起不能（悲）"
-        yield event.plain_result(text)
+            ending += "\n💥你的牛牛炸膛了！满身疮痍，再起不能（悲）"
+        if target not in avatars:  # 非 QQ 平台，或头像没取到
+            yield event.plain_result(f"{text}\n{ending}")
+            return
+        image = Comp.Image.fromFileSystem(self._image_file(avatars[target], "ccb"))
+        yield event.chain_result([Comp.Plain(text), image, Comp.Plain(ending)])
 
     @filter.command("ccb排行", alias={"ccb排行榜"})
     async def ccb_rank(self, event: AstrMessageEvent):

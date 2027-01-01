@@ -115,6 +115,66 @@
       }
     }
   },
+  "ccb": {
+    "description": "CCB 互动",
+    "type": "object",
+    "items": {
+      "enabled": {
+        "description": "启用",
+        "type": "bool",
+        "default": false,
+        "hint": "`/ccb @群友` 互动、`/ccb` 查看自己的信息、`/ccb排行` 查看本群排行榜。玩笑尺度较大，默认关闭，开启前请考虑群里的氛围"
+      },
+      "window": {
+        "description": "养胃检测窗口（秒）",
+        "type": "int",
+        "default": 60,
+        "hint": "统计最近多少秒内的互动次数，和下面的次数阈值搭配使用"
+      },
+      "threshold": {
+        "description": "窗口内次数阈值",
+        "type": "int",
+        "default": 5,
+        "hint": "在检测窗口内超过这个次数就会“养胃”，暂时不能再互动"
+      },
+      "ban_duration": {
+        "description": "养胃冷却时长（秒）",
+        "type": "int",
+        "default": 900,
+        "hint": "养胃后要等多久才能恢复，900 秒就是 15 分钟。填 0 表示永远不养胃"
+      },
+      "misfire_probability": {
+        "description": "随机养胃概率",
+        "type": "float",
+        "default": 0.1,
+        "hint": "每次互动后有多大可能“炸膛”，直接进入养胃。0.1 就是 10%，填 0 关闭"
+      },
+      "crit_probability": {
+        "description": "暴击概率",
+        "type": "float",
+        "default": 0.2,
+        "hint": "每次互动有多大可能暴击，暴击时容量翻倍。0.2 就是 20%，填 0 关闭"
+      },
+      "white_list": {
+        "description": "免打扰白名单",
+        "type": "list",
+        "default": [],
+        "hint": "填用户 ID（QQ 就是 QQ 号），名单里的人不会被别人 CCB"
+      },
+      "allow_self": {
+        "description": "允许对自己使用",
+        "type": "bool",
+        "default": false,
+        "hint": "开启后可以 @ 自己"
+      },
+      "rank_size": {
+        "description": "排行榜显示人数",
+        "type": "int",
+        "default": 20,
+        "hint": "排行榜最多显示前多少名，可填 1～50"
+      }
+    }
+  },
   "sensoji": {
     "description": "浅草寺抽签",
     "type": "object",

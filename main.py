@@ -20,6 +20,7 @@ from astrbot.api.provider import ProviderRequest
 from astrbot.core.agent.message import TextPart
 
 from .omni import (
+    ccb,
     fun,
     ipquery,
     markdown2img,
@@ -77,7 +78,7 @@ HANDLER_FEATURES = {
     "gengtu_answer": "gengtu", "random_image": "safebooru", "tag": "tagger", "qrcode": "qrcode",
     "weather_cmd": "weather", "translate_cmd": "translation", "ip_query": "ipquery", "whois_query": "ipquery",
     "like_me": "zanwo", "like_text": "zanwo", "subscribe_like": "zanwo",
-    "restart_system": "restart",
+    "restart_system": "restart", "ccb_cmd": "ccb", "ccb_rank": "ccb",
 }
 # 渲染服务打开页面的时限（毫秒），以及单次渲染请求的总时限（秒）
 RENDER_PAGE_TIMEOUT_MS = 20000
@@ -103,6 +104,11 @@ class OmniPlugin(Star):
         self.gengtu = Gengtu()
         self.safebooru = Safebooru(self.data_dir)
         self.sensoji = Sensoji(self.data_dir, PLUGIN_DIR / "fonts")
+        # 旧数据在 AstrBot 的 data 目录下，插件数据目录是 data/plugin_data/<插件名>
+        self.ccb_store = ccb.Store(self.data_dir / "ccb.json", self.data_dir.parent.parent / "ccb.json")
+        self.ccb_cooldown = ccb.Cooldown()
+        self.ccb_names = ccb.NameCache()
+        self._card_lock = asyncio.Lock()  # 卡片放大绘制较占内存，一次只画一张
         self.tag_waiter = ImageWaiter()
         self.qr_waiter = ImageWaiter()
         self.restart_state = restart.RestartStateStore(self.data_dir / "restart_state.json")
@@ -123,6 +129,11 @@ class OmniPlugin(Star):
             self._group_identity_tools.install()
         self._cache_cleanup.configure(enabled=context_config.get("auto_cleanup_astrbot_cache", True))
         self._cache_cleanup.start()
+        if self._on("ccb"):
+            try:
+                await self.ccb_store.group("")  # 提前读入数据，首次启用时在这里导入旧数据
+            except ccb.StoreError as exc:
+                logger.error(f"[CCB] {exc}")
         if self._on("restart"):
             await self.dashboard_client.initialize()
             restart_cfg = self._cfg("restart")
@@ -152,6 +163,7 @@ class OmniPlugin(Star):
             task.cancel()
         if pending:
             await asyncio.gather(*pending, return_exceptions=True)
+        await self.ccb_store.close()
 
     # ------------------------------------------------------------ 公共
 
@@ -168,9 +180,7 @@ class OmniPlugin(Star):
 
     def _on(self, feature: str) -> bool:
         cfg = section(self.config, feature)
-        if feature == "llm_tools":
-            return bool(cfg.get("enabled", cfg.get("enable", True)))
-        return bool(cfg.get("enable", True))
+        return bool(cfg.get("enabled", cfg.get("enable", True)))  # llm_tools 和 ccb 的开关键是 enabled
 
     def _cfg(self, feature: str) -> dict:
         return section(self.config, feature)
@@ -554,6 +564,99 @@ class OmniPlugin(Star):
         if not self._on("jrrp"):
             return
         yield event.plain_result(simple.jrrp(str(event.get_sender_id()), event.get_sender_name()))
+
+    # ------------------------------------------------------------ CCB
+
+    @filter.command("ccb")
+    async def ccb_cmd(self, event: AstrMessageEvent):
+        """[@群友]，和对方 CCB 一次；不 @ 人时查看自己的 CCB 信息"""
+        if not self._on("ccb"):
+            return
+        settings = ccb.Settings.load(self._cfg("ccb"))
+        group_id = str(event.get_group_id() or "")
+        sender = str(event.get_sender_id())
+        bot = self._onebot(event)
+        ignored = {str(event.get_self_id()), "all", ""}
+        mention = next(
+            (seg for seg in event.get_messages() if isinstance(seg, Comp.At) and str(seg.qq) not in ignored), None
+        )
+        left = self.ccb_cooldown.remaining(sender)
+        try:
+            if mention is None:
+                name = await self.ccb_names.get(bot, sender, event.get_sender_name())
+                records = await self.ccb_store.group(group_id)
+                yield event.plain_result(
+                    await ccb.info_text(records, sender, name, left, self.ccb_names, bot, private=not group_id)
+                )
+                return
+            if left:
+                yield event.plain_result(f"嘻嘻，你已经一滴不剩了，养胃还剩 {ccb.duration_text(left)}")
+                return
+            if self.ccb_cooldown.hit(sender, settings):
+                yield event.plain_result("冲得出来吗你就冲，再冲就给你折了")
+                return
+            target = str(mention.qq)
+            if target == sender and not settings.allow_self:
+                yield event.plain_result("兄啊金箔怎么还能捅到自己的啊（恼）")
+                return
+            fallback = event.get_sender_name() if target == sender else getattr(mention, "name", "")
+            name = await self.ccb_names.get(bot, target, fallback)
+            if target in settings.white_list:
+                yield event.plain_result(f"{name} 的后门被后户之神霸占了，不能ccb（悲")
+                return
+            result = ccb.roll(settings)
+            # QQ 昵称随时能查；其他平台查不到，把这次见到的存下来
+            seen = {} if bot else {target: ccb.clean_name(fallback), sender: ccb.clean_name(event.get_sender_name())}
+            count = await self.ccb_store.add(group_id, target, sender, result.volume, seen)
+        except ccb.StoreError as exc:
+            logger.error(f"[CCB] {exc}")
+            yield event.plain_result("CCB 数据读写失败，这次没有记上，请让管理员查看日志。")
+            return
+        text = ccb.result_text(name, result, count)
+        if settings.ban_duration and random.random() < settings.misfire_probability:
+            self.ccb_cooldown.ban(sender, settings.ban_duration)
+            text += "\n💥你的牛牛炸膛了！满身疮痍，再起不能（悲）"
+        yield event.plain_result(text)
+
+    @filter.command("ccb排行", alias={"ccb排行榜"})
+    async def ccb_rank(self, event: AstrMessageEvent):
+        """查看本群的 CCB 排行榜"""
+        if not self._on("ccb"):
+            return
+        group_id = str(event.get_group_id() or "")
+        if not group_id:
+            yield event.plain_result("排行榜只能在群聊里查看。")
+            return
+        try:
+            everyone = ccb.ranking(await self.ccb_store.group(group_id))
+        except ccb.StoreError as exc:
+            logger.error(f"[CCB] {exc}")
+            yield event.plain_result("CCB 数据读取失败，请让管理员查看日志。")
+            return
+        if not everyone:
+            yield event.plain_result("本群还没有 CCB 记录。")
+            return
+        rows = everyone[:ccb.Settings.load(self._cfg("ccb")).rank_size]
+        bot = self._onebot(event)
+        names = await self.ccb_names.get_many(bot, {row["id"]: row["name"] for row in rows})
+        rows = [{**row, "name": names[row["id"]]} for row in rows]
+        try:
+            avatars = await ccb.fetch_avatars(row["id"] for row in rows) if bot else {}
+            async with self._card_lock:
+                image = await asyncio.to_thread(
+                    ccb.rank_card, rows, people=len(everyone), total=sum(row["num"] for row in everyone), avatars=avatars
+                )
+            path = self._image_file(image, "ccb")
+        except Exception as exc:
+            logger.warning(f"[CCB] 排行榜图片渲染失败，改发文字: {exc}")
+            yield event.plain_result(ccb.rank_text(rows))
+            return
+        yield event.image_result(path)
+
+    @staticmethod
+    def _onebot(event: AstrMessageEvent):
+        """能查询 QQ 昵称的协议端客户端，其他平台返回 None。"""
+        return getattr(event, "bot", None) if event.get_platform_name() == "aiocqhttp" else None
 
     # ------------------------------------------------------------ 精确计算
 

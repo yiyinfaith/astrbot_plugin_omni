@@ -14,6 +14,7 @@
 | Emoji 合成 | `/合成😀😭` | 合成两个 Emoji，可不加空格 |
 | 点阵字 | `/点阵字 <内容> <填充字>` | 如 `/点阵字 你好 好` |
 | 今日人品 | `/今日人品` | 每人每天固定 |
+| CCB 互动 | `/ccb @群友`、`/ccb`、`/ccb排行`（或 `/ccb排行榜`） | 群友互动小游戏，默认关闭；不 @ 人时查看自己的信息，排行榜以图片发送。玩笑尺度较大，开启前请考虑群里的氛围 |
 | 浅草寺抽签 | `/抽签`、`/转运`、`/解签` | 每天一签，转运次数可配置；解签需要对话模型 |
 | 塔罗牌 | `/塔罗牌 [问题]`、`/塔罗牌 单张 [问题]` | 默认抽三张，看过去、现在、未来；先发牌面图，再由对话模型结合问题解读。不写问题时看近期运势 |
 | 梗图猜词 | `/梗图`、`/答案 <答案>` | 只发 `/答案` 查看正确答案；需要柠柚 API Key |
@@ -62,6 +63,18 @@ QQ 资料卡片（`/盒`）、上传群相册和「@ 工具」已移到[社交�
 **柠柚 API（梗图猜词、历史上的今天）**：在 [柠柚 API](https://api.nycnm.cn) 注册，于用户中心获取 API Key，填入「柠柚 API → 柠柚 API Key」。未填时历史上的今天改用免费文字接口。
 
 其余可选项：图片标签识别的 Gradio 地址与模型（默认 `smilingwolf-wd-tagger.hf.space`，可换成自建的同款 Space）。
+
+**CCB 互动**：默认关闭，在「CCB 互动」中开启。数据按群分开保存；AstrBot 数据目录（`data`）下已有的 `ccb.json` 会在首次启用时自动导入，原文件不改动。
+
+| 配置项 | 默认值 | 说明 |
+| --- | --- | --- |
+| 养胃检测窗口、窗口内次数阈值 | 60 秒、5 次 | 窗口内超过该次数就进入养胃 |
+| 养胃冷却时长 | 900 秒 | 养胃期间不能互动，0 表示不养胃 |
+| 随机养胃概率、暴击概率 | 0.1、0.2 | 填 0～1；暴击时容量翻倍 |
+| 免打扰白名单 | 空 | 名单里的用户 ID 不会被别人 CCB |
+| 允许对自己使用 | 关 | 开启后可以 @ 自己 |
+| 排行榜显示人数 | 20 | 1～50 |
+
 **系统状态自定义字体**：本插件不内置状态图字体，留空默认使用文转图服务的字体。如需自定义样式，可在「插件配置 → 系统状态」中分别上传「标题与页脚字体」和「数据与信息字体」（支持 `.ttf` / `.otf` / `.woff` / `.woff2`，单个不超过 15 MB）。
 
 ## 运行依赖
@@ -105,6 +118,10 @@ QQ 资料卡片（`/盒`）、上传群相册和「@ 工具」已移到[社交�
 [AtTool](https://github.com/nuomicici/astrbot_plugin_AtTool)、
 [restart](https://github.com/Zhalstar/astrbot_plugin_restart)、
 [status-pro](https://github.com/tinkerbellqwq/astrbot_plugin_status-pro)
+
+CCB 互动参考自 [Koikokokokoro/astrbot_plugin_ccb_plus](https://github.com/Koikokokokoro/astrbot_plugin_ccb_plus)，该插件基于原作者 [灵煞 / ccb](https://github.com/tenno1174/astrbot_plugin_ccb)。
+
+CCB 排行榜使用抖音美好体和 Noto Emoji 字体，均以 [SIL Open Font License 1.1](https://openfontlicense.org) 发布。
 
 塔罗牌图来自维基共享资源的 [1909 年韦特塔罗原版扫描](https://commons.wikimedia.org/wiki/Category:Rider-Waite_tarot_deck_(Roses_%26_Lilies))，已进入公有领域。
 

@@ -337,8 +337,8 @@ async def fetch_avatars(users: Iterable[str], size: int = 100) -> dict[str, byte
 
     async def one(user: str) -> tuple[str, bytes]:
         try:
-            status, _, data = await fetch("https://q4.qlogo.cn/headimg_dl", params={"dst_uin": user, "spec": str(size)}, seconds=4)
-            return user, data if status == 200 else b""
+            status, ctype, data = await fetch("https://q4.qlogo.cn/headimg_dl", params={"dst_uin": user, "spec": str(size)}, seconds=4)
+            return user, data if status == 200 and ctype.lower().startswith("image/") else b""
         except Exception as exc:
             logger.debug(f"[CCB] 获取头像失败: {type(exc).__name__}: {exc}")
             return user, b""
@@ -395,7 +395,7 @@ def rank_card(rows: list[dict], *, people: int, total: int, avatars: dict[str, b
         center = columns[1] + 14
         try:
             canvas.picture(center, middle, 28, Image.open(io.BytesIO((avatars or {})[row["id"]])), round_mask=True)
-        except (KeyError, OSError, ValueError, Image.DecompressionBombError):
+        except (KeyError, OSError, SyntaxError, ValueError, Image.DecompressionBombError):
             canvas.circle(center, middle, 14, TINT)
             canvas.text(center, middle, name[0].upper(), 14, BLUE, "center")
         canvas.text(columns[1] + 38, middle, canvas.fit(name, 17, 350 - columns[1] - 38), 17, TEXT)

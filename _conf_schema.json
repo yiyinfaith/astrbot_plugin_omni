@@ -159,7 +159,7 @@
         "description": "免打扰白名单",
         "type": "list",
         "default": [],
-        "hint": "填用户 ID（QQ 就是 QQ 号），名单里的人不会被别人 CCB"
+        "hint": "填用户 ID（QQ 填 QQ 号，Telegram 填用户名），名单里的人不会被别人 CCB"
       },
       "allow_self": {
         "description": "允许对自己使用",

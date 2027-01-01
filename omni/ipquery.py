@@ -290,6 +290,8 @@ def _format_date(value: Any) -> str:
     if displayed == "null":
         return displayed
 
+    # 备用接口查 .cn 域名时，时间前面会多带一个字段名（Registration Time: 2003-…）
+    displayed = re.sub(r"^[A-Za-z ]+:\s*", "", displayed)
     date_text = displayed
     if date_text.endswith("Z"):
         date_text = f"{date_text[:-1]}+00:00"

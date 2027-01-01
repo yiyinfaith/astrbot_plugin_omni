@@ -574,9 +574,11 @@ class OmniPlugin(Star):
             return
         settings = ccb.Settings.load(self._cfg("ccb"))
         group_id = str(event.get_group_id() or "")
-        sender = str(event.get_sender_id())
+        telegram = event.get_platform_name() == "telegram"
+        sender = self._ccb_user(event)
         bot = self._onebot(event)
-        ignored = {str(event.get_self_id()), "all", ""}
+        # QQ 官方机器人的消息里，@ 机器人自己写成 qq_official，和它的 self_id 不一样
+        ignored = {str(event.get_self_id()), "qq_official", "all", ""}
         mention = next(
             (seg for seg in event.get_messages() if isinstance(seg, Comp.At) and str(seg.qq) not in ignored), None
         )
@@ -595,13 +597,16 @@ class OmniPlugin(Star):
             if self.ccb_cooldown.hit(sender, settings):
                 yield event.plain_result("冲得出来吗你就冲，再冲就给你折了")
                 return
-            target = str(mention.qq)
+            target = str(mention.qq).lower() if telegram else str(mention.qq)
             if target == sender and not settings.allow_self:
                 yield event.plain_result("兄啊金箔怎么还能捅到自己的啊（恼）")
                 return
             fallback = event.get_sender_name() if target == sender else getattr(mention, "name", "")
             name = await self.ccb_names.get(bot, target, fallback)
-            if target in settings.white_list:
+            protected = settings.white_list
+            if telegram:
+                protected = [item.removeprefix("@").lower() for item in protected]
+            if target in protected:
                 yield event.plain_result(f"{name} 的后门被后户之神霸占了，不能ccb（悲")
                 return
             result = ccb.roll(settings)
@@ -659,6 +664,16 @@ class OmniPlugin(Star):
             yield event.plain_result(ccb.rank_text(rows))
             return
         yield event.image_result(path)
+
+    @staticmethod
+    def _ccb_user(event: AstrMessageEvent) -> str:
+        """发送者在 CCB 数据里的 ID。Telegram 的 @ 只带用户名，所以有用户名的人统一按用户名记，否则同一个人会算成两个。"""
+        if event.get_platform_name() == "telegram":
+            user = getattr(getattr(event.message_obj, "raw_message", None), "effective_user", None)
+            username = getattr(user, "username", None)
+            if isinstance(username, str) and username:
+                return username.lower()
+        return str(event.get_sender_id())
 
     @staticmethod
     def _onebot(event: AstrMessageEvent):
